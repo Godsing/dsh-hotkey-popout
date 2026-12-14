@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
 
     const NS = 'hotkey-popout';
-    const BUILD = 'w28';
+    const BUILD = 'w29';
     const STORE_KEY = 'dsh.hotkey-popout.v1';
     const STATE_PATH = '/hotkey-popout/state';
     const MEMORY_PATH = '/hotkey-popout/memory';
@@ -106,6 +106,19 @@ window.__ModuleLoader__.load({
           credentials: 'same-origin',
         }).catch(() => {});
       } catch { /* never let telemetry break the window */ }
+    }
+
+    /**
+     * fetch with a hard timeout. A WKWebView suspends networking when the
+     * panel hides; an in-flight long poll can then stall forever because fetch
+     * has no built-in timeout. Without this watchdog the event loop dies and
+     * pin/navigation events stop reaching the page until a manual reload.
+     */
+    function fetchWithTimeout(path, options = {}, timeoutMs = 30_000) {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+      return fetch(path, { ...options, signal: controller.signal })
+        .finally(() => window.clearTimeout(timer));
     }
 
     async function postJson(path, body, options = {}) {
@@ -531,11 +544,20 @@ window.__ModuleLoader__.load({
               await new Promise((resolve) => window.setTimeout(resolve, 100));
             }
           }
-          if (ui.boot === null) await loadBoot();
+          // Always re-fetch Host state: if the long-poll channel was stalled
+          // by a suspended WebView, the page may have missed pin/idle events.
+          // The fresh /state reconciles view.pinned and memory before the
+          // idle rule decides, so a stale snapshot can never force a new
+          // session onto a pinned conversation.
+          await loadBoot();
           const boot = ui.boot;
           const decide = () => {
             const p = readPersisted();
             const idle = Number(view.idleMinutes ?? 10);
+            // A pinned panel stays on screen by design: the user keeping it
+            // pinned is still "with" that conversation, so the idle clock is
+            // suspended and a summon can never start a replacement session.
+            const pinned = view.pinned === true;
             // `hiddenAt` is the clean signal: the panel writes it whenever it
             // loses focus. It stays 0 (a "show this session" request clears
             // it) or keeps an old value whenever the hide never reached the
@@ -549,8 +571,9 @@ window.__ModuleLoader__.load({
             // session owns the panel for the next few seconds.
             const requested = Math.max(Number(ui.navigatedAt ?? 0), Number(ui.displayRequestAt ?? 0));
             const quiet = requested === 0 || Date.now() - requested > DISPLAY_GRACE_MS;
-            const isStale = idle > 0 && since > 0 && quiet && Date.now() - since > idle * 60_000;
-            return { p, idle, stale: isStale };
+            const isStale = !pinned && idle > 0 && since > 0 && quiet
+              && Date.now() - since > idle * 60_000;
+            return { p, idle, stale: isStale, pinned };
           };
           let decision = decide();
           if (decision.stale) {
@@ -563,7 +586,7 @@ window.__ModuleLoader__.load({
           const persisted = decision.p;
           const limit = decision.idle;
           const stale = decision.stale;
-          report('summon', `stale=${stale} idle=${limit}m saved=${persisted.sessionId || '-'}`);
+          report('summon', `stale=${stale} pinned=${decision.pinned === true} idle=${limit}m saved=${persisted.sessionId || '-'}`);
 
           let workspace;
           try {
@@ -641,7 +664,13 @@ window.__ModuleLoader__.load({
 
       const noteHidden = () => {
         const persisted = readPersisted();
-        writePersisted({ hiddenAt: Date.now() });
+        // A pinned panel never actually leaves the screen: its WebView still
+        // blurs when another app activates, but that blur is not a hide, so
+        // it must not advance the idle clock. Session capture below only
+        // touches identity fields, so it stays safe while pinned.
+        if (store.getSnapshot().pinned !== true) {
+          writePersisted({ hiddenAt: Date.now() });
+        }
         void listSessions(ctx).then((rows) => {
           // The page knows which Session it shows; anything else (the globally
           // most recent Session) can belong to the main window.
@@ -716,7 +745,19 @@ window.__ModuleLoader__.load({
         let handled = null;
         const applyEvent = (event) => {
           if (!event || typeof event.type !== 'string') return;
-          if (event.type === 'pinned') { store.set({ pinned: event.value === true }); return; }
+          if (event.type === 'pinned') {
+            const pinned = event.value === true;
+            store.set({ pinned });
+            if (!pinned) {
+              // Time spent pinned was excluded from the idle clock. Restart
+              // the clock on unpin: drop any pre-pin hiddenAt and stamp the
+              // current moment as activity, so the next summon cannot look
+              // stale just because the panel stayed pinned for a long time.
+              writePersisted({ hiddenAt: 0, lastActivityAt: Date.now() });
+              report('unpin-reset-clock');
+            }
+            return;
+          }
           if (event.type === 'pin-click') { void togglePin(); return; }
           if (event.type === 'idle' && Number.isFinite(Number(event.value))) {
             store.set({ idleMinutes: Number(event.value) });
@@ -760,7 +801,7 @@ window.__ModuleLoader__.load({
         };
         const run = async () => {
           try {
-            const ping = await fetch(PING_PATH, { credentials: 'same-origin', cache: 'no-store' });
+            const ping = await fetchWithTimeout(PING_PATH, { credentials: 'same-origin', cache: 'no-store' }, 8_000);
             if (ping.ok) {
               const value = await ping.json();
               if (typeof value.seq === 'number') handled = value.seq;
@@ -782,9 +823,12 @@ window.__ModuleLoader__.load({
           let failures = 0;
           while (!stopped) {
             try {
-              const response = await fetch(`${WAIT_PATH}?since=${handled ?? 0}`, {
+              // The server releases a long poll after 25s; outlive it by five
+              // seconds so a suspended WebView can never strand the loop on a
+              // fetch that neither resolves nor rejects.
+              const response = await fetchWithTimeout(`${WAIT_PATH}?since=${handled ?? 0}`, {
                 credentials: 'same-origin', cache: 'no-store',
-              });
+              }, 30_000);
               if (!response.ok) throw new Error(`HTTP ${response.status}`);
               const value = await response.json();
               failures = 0;
