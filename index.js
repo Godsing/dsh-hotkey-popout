@@ -309,13 +309,33 @@ export function apply(ctx, rawConfig) {
   const buildWindowUrl = () => {
     try {
       const server = ctx.get('webServer');
-      const connection = ctx.get('connection');
-      if (!server || !connection) throw new Error('web services are not ready yet');
-      const port = Number(server.port);
-      if (!Number.isInteger(port) || port <= 0) throw new Error('the web server is not listening yet');
-      const origin = `${server.protocol}//127.0.0.1:${String(port)}`;
-      const authenticated = connection.authenticatedUrl(origin);
-      if (typeof authenticated !== 'string' || authenticated === '') throw new Error('no authenticated url');
+      if (!server || typeof server.getOrigin !== 'function') {
+        throw new Error('the web server is not listening yet');
+      }
+      const origin = server.getOrigin();
+      if (typeof origin !== 'string' || origin === '') {
+        throw new Error('the web server is not listening yet');
+      }
+      // DSH 0.2.2 removed connection.authenticatedUrl (connection-page-peer
+      // migration): signed URLs are now minted by the Token provider and
+      // contributed through webserver/entry-url. Emit with the WebServer as
+      // thisArg so webServer-isolated listeners — including Token — receive it.
+      let authenticated = origin;
+      try {
+        /** @type {Array<{ label?: string; url?: unknown; open?: boolean }>} */
+        const entries = [];
+        ctx.emit(server, 'webserver/entry-url', origin, entries);
+        const signed = entries.find((entry) => entry
+          && typeof entry.url === 'string'
+          && entry.url.startsWith('http'))?.url;
+        if (signed) {
+          authenticated = signed;
+        } else {
+          logger.warn('no webserver/entry-url contribution; the floating window may hit the login wall');
+        }
+      } catch (emitError) {
+        logger.warn('webserver/entry-url failed; falling back to an unsigned origin:', emitError);
+      }
       helperState.windowError = '';
       return `${authenticated}${authenticated.includes('?') ? '&' : '?'}dshp=window`;
     } catch (error) {
