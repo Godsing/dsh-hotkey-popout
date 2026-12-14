@@ -33,6 +33,13 @@ was sent: summon it at 09:00, hide it at 09:08, and it still restores that
 conversation any time before 09:18. A session that never got a message is simply
 reused instead of replaced.
 
+The clock reads the newer of the hide timestamp and the last-activity
+timestamp. A clean focus-loss writes the hide timestamp, but sleep, quitting the
+app, a crash, or a suspended WebView all skip that blur, leaving the timestamp at
+0 (after a "show this session" request cleared it) or at the previous hide —
+which used to keep the idle rule from ever firing. The fallback covers those
+cases; an explicit show-session request keeps the rule away for five seconds.
+
 The **remembered project** follows this window's own conversation: on hide it
 reads which session this window shows and remembers its project. Activity in the
 main window never affects it.
@@ -53,6 +60,7 @@ in this package's `cordis.patch.yml`:
   config:
     hotkey: Option+Space   # Cmd+Shift+K, Ctrl+Alt+J, F13 … (modifiers + one key)
     idleMinutes: 10        # 0 disables the auto-new-session rule
+    fallbackWorkspace: dsh-default  # project used when memory is empty (id/title/path)
     nativeWindow: true     # false disables the floating window entirely
     windowSize: 920x720    # initial floating window size in points
     globalHotkey: true
@@ -146,8 +154,9 @@ resizing it once applies wherever it next opens.
   briefly names `dsh-hotkey-helper-arm64`.
 * After installing or changing the Client half, reload the app window once
   (`⌘ R`) so the settings row picks up the new bundle.
-* The floating window is a second render of the Web app: it keeps its own
-  session id in `localStorage` inside the WebView.
+* The floating window is a second render of the Web app. Its project/session
+  memory and idle clock live in `~/.dsh/hotkey-popout.json` on the Host; the
+  WebView's `localStorage` is only a one-time migration source.
 
 ## Files
 

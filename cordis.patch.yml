@@ -9,3 +9,4 @@
         idleMinutes: 10
         focusOnHotkey: true
         globalHotkey: true
+        fallbackWorkspace: dsh-default

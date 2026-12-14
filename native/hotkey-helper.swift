@@ -14,6 +14,7 @@
 //            {"type":"hotkey"}                       (no window configured)
 //            {"type":"window-ready"}                 (page finished loading)
 //            {"type":"window","visible":true|false}
+//            {"type":"external-open","url":"https://..."} (a link left the panel)
 //            {"type":"error","message":"..."}
 //   stdin:   {"cmd":"set","key":"k","modifiers":["cmd","shift"]}
 //            {"cmd":"show-window"} {"cmd":"hide-window"} {"cmd":"toggle-window"}
@@ -115,7 +116,7 @@ final class KeyablePanel: NSPanel {
     override var canBecomeMain: Bool { true }
 }
 
-final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate {
+final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
     let panel: KeyablePanel
     let web: WKWebView
     private let stripHeight: CGFloat = 22
@@ -192,6 +193,7 @@ final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate {
         panel.contentView = container
         panel.delegate = self
         web.navigationDelegate = self
+        web.uiDelegate = self
         web.load(URLRequest(url: url))
     }
 
@@ -329,6 +331,65 @@ final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate {
             return
         }
         hide("resign-key")
+    }
+
+    // MARK: external links
+
+    /// True for an address the panel itself must not navigate to. The panel
+    /// renders the Harness web app, whose own origin is the only page it
+    /// owns; everything else is the user's browser.
+    private func isExternal(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        if scheme == "mailto" || scheme == "sms" || scheme == "tel" { return true }
+        guard scheme == "http" || scheme == "https" else { return false }
+        let appScheme = originalURL.scheme?.lowercased() ?? "http"
+        let appHost = originalURL.host?.lowercased() ?? ""
+        let appPort = originalURL.port ?? (appScheme == "https" ? 443 : 80)
+        let host = url.host?.lowercased() ?? ""
+        let port = url.port ?? (scheme == "https" ? 443 : 80)
+        return host != appHost || port != appPort
+    }
+
+    /// Hand a link to the system browser. There is no Electron shell behind
+    /// this WebKit page, so `window.open` and the app's "open in external
+    /// browser" item have nowhere else to go.
+    private func openExternally(_ url: URL) {
+        emit(["type": "external-open", "url": url.absoluteString])
+        NSWorkspace.shared.open(url)
+    }
+
+    /// `window.open(url, "_blank")` and `target="_blank"` anchors. Without
+    /// this delegate method WebKit drops the request and nothing happens —
+    /// which is exactly what the popout used to do.
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = navigationAction.request.url, isExternal(url) {
+            openExternally(url)
+        }
+        return nil
+    }
+
+    /// A top-level click that resolves to an outside page (for example an
+    /// anchor without a React handler, or a command-click) must not replace
+    /// the Harness app with that page. Subframes are left alone: the in-app
+    /// browser tab is an iframe and loads its page inside the panel.
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if navigationAction.targetFrame?.isMainFrame == true,
+           let url = navigationAction.request.url,
+           isExternal(url) {
+            decisionHandler(.cancel)
+            openExternally(url)
+            return
+        }
+        decisionHandler(.allow)
     }
 
     // MARK: WKNavigationDelegate

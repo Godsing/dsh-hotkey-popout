@@ -20,9 +20,10 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
 
     const NS = 'hotkey-popout';
-    const BUILD = 'w26';
+    const BUILD = 'w28';
     const STORE_KEY = 'dsh.hotkey-popout.v1';
     const STATE_PATH = '/hotkey-popout/state';
+    const MEMORY_PATH = '/hotkey-popout/memory';
     const SETTINGS_PATH = '/hotkey-popout/settings';
     const WAIT_PATH = '/hotkey-popout/wait';
     const PING_PATH = '/hotkey-popout/ping';
@@ -107,27 +108,14 @@ window.__ModuleLoader__.load({
       } catch { /* never let telemetry break the window */ }
     }
 
-    function readPersisted() {
-      try {
-        const raw = window.localStorage.getItem(STORE_KEY);
-        const parsed = raw === null ? null : JSON.parse(raw);
-        return parsed && typeof parsed === 'object' ? parsed : {};
-      } catch { return {}; }
-    }
-
-    function writePersisted(patch) {
-      try {
-        window.localStorage.setItem(STORE_KEY, JSON.stringify({ ...readPersisted(), ...patch }));
-      } catch { /* private mode */ }
-    }
-
-    async function postJson(path, body) {
+    async function postJson(path, body, options = {}) {
       try {
         const response = await fetch(path, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(body),
           credentials: 'same-origin',
+          ...options,
         });
         return response.ok ? await response.json().catch(() => null) : null;
       } catch { return null; }
@@ -193,12 +181,16 @@ window.__ModuleLoader__.load({
       return best.id;
     }
 
-    /** The workspace the popout should use: remembered, then the host default. */
+    /** The workspace the popout should use: remembered, configured fallback, then host default. */
     function resolveWorkspace(boot, persisted) {
       const known = Array.isArray(boot?.workspaces) ? boot.workspaces : [];
       const remembered = typeof persisted?.workspaceId === 'string' ? persisted.workspaceId : '';
       if (remembered !== '' && known.some((workspace) => String(workspace.id) === remembered)) {
         return remembered;
+      }
+      const fallback = typeof boot?.fallbackWorkspaceId === 'string' ? boot.fallbackWorkspaceId : '';
+      if (fallback !== '' && known.some((workspace) => String(workspace.id) === fallback)) {
+        return fallback;
       }
       return String(boot?.defaultWorkspaceId ?? '') || String(known[0]?.id ?? '');
     }
@@ -301,9 +293,61 @@ window.__ModuleLoader__.load({
       const ui = {
         boot: null,
         hasLiveSession: false,
+        navigatedAt: 0,
+        ready: false,
         shownAt: 0,
         summoning: false,
         summonRetries: 0,
+        memory: null,
+        memoryLoaded: false,
+        memoryWrite: Promise.resolve(),
+        displayRequestAt: 0,
+      };
+
+      /**
+       * Durable memory lives on the Host. localStorage remains a one-time
+       * migration source because older builds (and the pre-migration page)
+       * kept it here, but it is no longer authoritative.
+       */
+      const legacyPersisted = () => {
+        try {
+          const raw = window.localStorage.getItem(STORE_KEY);
+          const parsed = raw === null ? null : JSON.parse(raw);
+          return parsed && typeof parsed === 'object' ? parsed : {};
+        } catch { return {}; }
+      };
+      const cachePersisted = (value) => {
+        try { window.localStorage.setItem(STORE_KEY, JSON.stringify(value)); } catch { /* private mode */ }
+      };
+      const hasMemoryIdentity = (value) => {
+        if (!value || typeof value !== 'object') return false;
+        return (typeof value.workspaceId === 'string' && value.workspaceId !== '')
+          || (typeof value.sessionId === 'string' && value.sessionId !== '');
+      };
+      const readPersisted = () => (ui.memory !== null ? ui.memory : legacyPersisted());
+      let memoryWriteFailureReported = false;
+      /** Update the cache synchronously, then serialize the Host write. */
+      const writePersisted = (patch) => {
+        const next = { ...readPersisted(), ...patch };
+        ui.memory = next;
+        cachePersisted(next);
+        ui.memoryWrite = ui.memoryWrite
+          .then(async () => {
+            const saved = await postJson(MEMORY_PATH, next, { keepalive: true });
+            if (saved === null && !memoryWriteFailureReported) {
+              memoryWriteFailureReported = true;
+              report('memory-write-failed', `keys=${Object.keys(patch).join(',')}`);
+            }
+            return saved;
+          })
+          .catch((error) => {
+            if (!memoryWriteFailureReported) {
+              memoryWriteFailureReported = true;
+              report('memory-write-failed', error instanceof Error ? error.message : String(error));
+            }
+            return null;
+          });
+        return ui.memoryWrite;
       };
       /** What the header button renders. Replaced, never mutated, so
           useSyncExternalStore sees a new snapshot. */
@@ -366,24 +410,159 @@ window.__ModuleLoader__.load({
             : 10,
           pinned: state?.helper?.pinned === true,
         });
+        if (!ui.memoryLoaded) {
+          const host = state?.memory && typeof state.memory === 'object' ? state.memory : {};
+          const legacy = legacyPersisted();
+          const hostHasFields = Object.keys(host).length > 0;
+          const legacyHasFields = Object.keys(legacy).length > 0;
+          if (!hasMemoryIdentity(host) && hasMemoryIdentity(legacy)) {
+            // One-time migration: keep the old project/session instead of
+            // letting the first summon fall through to the fallback.
+            ui.memory = { ...legacy };
+            ui.memoryLoaded = true;
+            cachePersisted(ui.memory);
+            writePersisted(legacy);
+            report('memory-migrated', `ws=${legacy.workspaceId || '-'} session=${legacy.sessionId || '-'}`);
+          } else if (!hostHasFields && legacyHasFields) {
+            ui.memory = { ...legacy };
+            ui.memoryLoaded = true;
+            cachePersisted(ui.memory);
+            writePersisted(legacy);
+          } else {
+            ui.memory = { ...host };
+            ui.memoryLoaded = true;
+            cachePersisted(ui.memory);
+          }
+        }
         return state;
       };
 
 
       /* ---- session navigation ---- */
+      /** How long a "show this session" request keeps the idle rule away. */
+      const DISPLAY_GRACE_MS = 5000;
       let lastSummonAt = 0;
+      const sleep = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
+      const errorText = (error) => (error instanceof Error ? error.message : String(error));
+
+      /** Both navigation stores must hold their first snapshot. */
+      const navigationStoresReady = () => {
+        let workspaces;
+        let sessions;
+        try { workspaces = ctx.get('workspaces'); } catch { workspaces = undefined; }
+        try { sessions = ctx.get('sessions'); } catch { sessions = undefined; }
+        const workspaceState = workspaces?.list?.getSnapshot?.();
+        const sessionState = sessions?.list?.getSnapshot?.();
+        if (workspaceState === undefined || sessionState === undefined) return true;
+        return workspaceState.phase === 'ready' && sessionState.phase === 'ready';
+      };
+      const waitForNavigationStores = async (timeoutMs = 2500) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          if (navigationStoresReady()) return true;
+          await sleep(60);
+        }
+        return navigationStoresReady();
+      };
+
+      /**
+       * Create (or reuse a blank) Session explicitly so a failure is visible
+       * in the client log. uiWorkspace.startSession() is fire-and-forget and
+       * swallows failures into the browser console, which made a failed
+       * creation look like the old Session's project had been selected.
+       */
+      const createSession = async (workspace, workspaceId, presetId, reason) => {
+        const ready = await waitForNavigationStores();
+        if (!ready) {
+          // Keep going: the stores may still expose enough state to create the
+          // Session, and connectWorkspace's failure will be logged below.
+          report('new-session-timeout', `${workspaceId} reason=${reason} stores-not-ready`);
+        }
+        if (typeof workspace.connectWorkspace !== 'function' || typeof workspace.openSession !== 'function') {
+          report('new-session-failed', `${workspaceId} reason=${reason} uiWorkspace-missing-methods`);
+          return null;
+        }
+        const before = await listSessions(ctx);
+        let sessionId;
+        try {
+          sessionId = await workspace.connectWorkspace(
+            workspaceId,
+            presetId === '' ? undefined : { agentPreset: presetId },
+          );
+        } catch (error) {
+          report('new-session-failed', `${workspaceId} reason=${reason} ${errorText(error)}`);
+          return null;
+        }
+        if (typeof sessionId !== 'string' || sessionId === '') {
+          report('new-session-failed', `${workspaceId} reason=${reason} no-session-id`);
+          return null;
+        }
+        try {
+          workspace.openSession(sessionId);
+        } catch (error) {
+          report('open-session-failed', `${sessionId} reason=${reason} ${errorText(error)}`);
+          return null;
+        }
+        ui.hasLiveSession = true;
+        writePersisted({
+          sessionId,
+          workspaceId,
+          presetId,
+          hiddenAt: 0,
+          lastActivityAt: Date.now(),
+          summonBaseline: before.map((row) => row.id),
+        });
+        report('new-session', `${workspaceId} session=${sessionId} reason=${reason} remembered=${readPersisted().workspaceId || '-'}`);
+        return sessionId;
+      };
+
       const summon = async () => {
         const now = Date.now();
         if (ui.summoning || now - lastSummonAt < 400) return;
         lastSummonAt = now;
         ui.summoning = true;
         try {
+          // A focus event can arrive while this page is still starting; wait
+          // for the host handshake so a pending display request is applied
+          // before the "idle → new session" rule can fire.
+          if (!ui.ready) {
+            const deadline = Date.now() + 1200;
+            while (!ui.ready && Date.now() < deadline) {
+              await new Promise((resolve) => window.setTimeout(resolve, 100));
+            }
+          }
           if (ui.boot === null) await loadBoot();
           const boot = ui.boot;
-          const persisted = readPersisted();
-          const limit = Number(view.idleMinutes ?? 10);
-          const hiddenAt = Number(persisted.hiddenAt ?? 0);
-          const stale = limit > 0 && hiddenAt > 0 && Date.now() - hiddenAt > limit * 60_000;
+          const decide = () => {
+            const p = readPersisted();
+            const idle = Number(view.idleMinutes ?? 10);
+            // `hiddenAt` is the clean signal: the panel writes it whenever it
+            // loses focus. It stays 0 (a "show this session" request clears
+            // it) or keeps an old value whenever the hide never reached the
+            // page — sleep, quit, crash, or a suspended WebView. Falling back
+            // to the last recorded activity keeps the idle rule working in
+            // exactly those cases.
+            const hidden = Number(p.hiddenAt ?? 0);
+            const activity = Number(p.lastActivityAt ?? 0);
+            const since = Math.max(hidden, activity);
+            // A display request is not idleness: whoever asked for that
+            // session owns the panel for the next few seconds.
+            const requested = Math.max(Number(ui.navigatedAt ?? 0), Number(ui.displayRequestAt ?? 0));
+            const quiet = requested === 0 || Date.now() - requested > DISPLAY_GRACE_MS;
+            const isStale = idle > 0 && since > 0 && quiet && Date.now() - since > idle * 60_000;
+            return { p, idle, stale: isStale };
+          };
+          let decision = decide();
+          if (decision.stale) {
+            // An external "show this session" request may still be travelling
+            // through the host channel; give it a moment before starting a new
+            // conversation, then decide again.
+            await new Promise((resolve) => window.setTimeout(resolve, 260));
+            decision = decide();
+          }
+          const persisted = decision.p;
+          const limit = decision.idle;
+          const stale = decision.stale;
           report('summon', `stale=${stale} idle=${limit}m saved=${persisted.sessionId || '-'}`);
 
           let workspace;
@@ -417,24 +596,28 @@ window.__ModuleLoader__.load({
               }
               report('restore', `${persisted.sessionId} cwd=${row?.cwd ?? '-'} ws=${restoredWorkspace || '-'}`);
               return;
-            } catch { /* fall through to a new session */ }
+            } catch (error) {
+              report('restore-failed', `${persisted.sessionId} ${errorText(error)}`);
+            }
           }
 
-          const workspaceId = resolveWorkspace(boot, persisted);
+          const latest = decide();
+          if (!latest.stale && typeof latest.p.sessionId === 'string' && latest.p.sessionId !== '') {
+            // The display request won the race after all: show that session.
+            try {
+              workspace.openSession(latest.p.sessionId);
+              ui.hasLiveSession = true;
+              writePersisted({ sessionId: latest.p.sessionId, hiddenAt: 0 });
+              report('display-late', latest.p.sessionId);
+              return;
+            } catch (error) {
+              report('restore-failed', `display-late ${latest.p.sessionId} ${errorText(error)}`);
+            }
+          }
+          const workspaceId = resolveWorkspace(boot, latest.p);
           if (workspaceId === '') return;
-          const presetId = typeof persisted.presetId === 'string' ? persisted.presetId : '';
-          const before = await listSessions(ctx);
-          workspace.startSession(workspaceId, presetId === '' ? undefined : { agentPreset: presetId });
-          ui.hasLiveSession = true;
-          writePersisted({
-            sessionId: '',
-            workspaceId,
-            presetId,
-            hiddenAt: 0,
-            lastActivityAt: 0,
-            summonBaseline: before.map((row) => row.id),
-          });
-          report('new-session', `${workspaceId} remembered=${persisted.workspaceId || '-'}`);
+          const presetId = typeof latest.p.presetId === 'string' ? latest.p.presetId : '';
+          await createSession(workspace, workspaceId, presetId, 'summon');
         } finally {
           ui.summoning = false;
         }
@@ -450,19 +633,9 @@ window.__ModuleLoader__.load({
           const workspaceId = resolveWorkspace(boot, persisted);
           if (workspaceId === '') return;
           const presetId = typeof persisted.presetId === 'string' ? persisted.presetId : '';
-          const before = await listSessions(ctx);
-          workspace.startSession(workspaceId, presetId === '' ? undefined : { agentPreset: presetId });
-          ui.hasLiveSession = true;
-          writePersisted({
-            sessionId: '',
-            workspaceId,
-            hiddenAt: 0,
-            lastActivityAt: 0,
-            summonBaseline: before.map((row) => row.id),
-          });
-          report('new-session', `${workspaceId} remembered=${persisted.workspaceId || '-'}`);
+          await createSession(workspace, workspaceId, presetId, 'manual');
         } catch (error) {
-          report('new-session-failed', error instanceof Error ? error.message : String(error));
+          report('new-session-failed', `manual ${error instanceof Error ? error.message : String(error)}`);
         }
       };
 
@@ -569,9 +742,12 @@ window.__ModuleLoader__.load({
           }
           if (event.type === 'navigate' && typeof event.sessionId === 'string' && event.sessionId !== '') {
             try {
+              ui.navigatedAt = Date.now();
+              ui.displayRequestAt = ui.navigatedAt;
               ctx.uiWorkspace?.openSession?.(event.sessionId);
               writePersisted({ sessionId: event.sessionId, hiddenAt: 0 });
               ui.hasLiveSession = true;
+              report('navigate', event.sessionId);
             } catch { /* ignore */ }
           }
         };
@@ -588,8 +764,21 @@ window.__ModuleLoader__.load({
             if (ping.ok) {
               const value = await ping.json();
               if (typeof value.seq === 'number') handled = value.seq;
+              const display = value?.display;
+              if (display && typeof display.sessionId === 'string' && display.sessionId !== ''
+                && Number.isFinite(Number(display.at)) && Date.now() - Number(display.at) < 15_000) {
+                try {
+                  ui.navigatedAt = Date.now();
+                  ui.displayRequestAt = ui.navigatedAt;
+                  ctx.uiWorkspace?.openSession?.(display.sessionId);
+                  writePersisted({ sessionId: display.sessionId, hiddenAt: 0 });
+                  ui.hasLiveSession = true;
+                  report('restore-display', display.sessionId);
+                } catch { /* fall through to the normal summon */ }
+              }
             }
           } catch { /* replay is harmless */ }
+          ui.ready = true;
           let failures = 0;
           while (!stopped) {
             try {
@@ -652,7 +841,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'remote', 'remote.session', 'layout', 'uiWorkspace'],
+      inject: ['slots', 'locale', 'remote', 'remote.session', 'layout', 'workspaces', 'sessions', 'uiWorkspace'],
       apply,
     };
   },

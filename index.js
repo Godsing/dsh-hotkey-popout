@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 
 const PACKAGE_DIR = dirname(fileURLToPath(import.meta.url));
 const ROUTE_STATE = '/hotkey-popout/state';
+const ROUTE_MEMORY = '/hotkey-popout/memory';
 const ROUTE_TRIGGER = '/hotkey-popout/trigger';
 const ROUTE_CLIENT_LOG = '/hotkey-popout/client-log';
 const ROUTE_PING = '/hotkey-popout/ping';
@@ -47,9 +48,57 @@ const DEFAULTS = {
   nativeWindow: true,
   /** Floating window size in points. */
   windowSize: '920x720',
+  /** Workspace id, title, or path used when the popout has no remembered project. */
+  fallbackWorkspace: 'dsh-default',
 };
 
 /** Runtime-adjustable settings that outlive a page in ~/.dsh/hotkey-popout.json. */
+
+/** Bound one persisted memory field before it reaches the JSON state file. */
+function boundedString(value, limit = 200) {
+  return typeof value === 'string' ? value.slice(0, limit) : undefined;
+}
+
+/**
+ * Keep only the fields the popout owns. Session ids and workspace ids are
+ * opaque strings; timestamps are epoch milliseconds; the baseline is a short
+ * list used to tell a newly created Session from the pre-existing catalog.
+ */
+export function sanitizeMemory(value) {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  const out = {};
+  for (const key of ['workspaceId', 'sessionId', 'presetId']) {
+    const text = boundedString(source[key]);
+    if (text !== undefined) out[key] = text;
+  }
+  for (const key of ['hiddenAt', 'lastActivityAt']) {
+    const number = Number(source[key]);
+    if (Number.isFinite(number) && number >= 0) out[key] = number;
+  }
+  if (Array.isArray(source.summonBaseline)) {
+    out.summonBaseline = source.summonBaseline.slice(0, 500).map((item) => String(item).slice(0, 200));
+  }
+  return out;
+}
+
+/**
+ * Resolve the configured fallback workspace by id, title, path, or path
+ * basename. `dsh-default` is a title/path convention, not a generated id, so
+ * the same configuration works across installations.
+ */
+export function resolveConfiguredWorkspace(workspaces, configured) {
+  const key = typeof configured === 'string' ? configured.trim() : '';
+  if (key === '' || !Array.isArray(workspaces)) return '';
+  const lower = key.toLowerCase();
+  const base = (path) => String(path ?? '').split('/').filter(Boolean).pop()?.toLowerCase() ?? '';
+  const match = workspaces.find((workspace) => String(workspace?.id ?? '') === key)
+    ?? workspaces.find((workspace) => String(workspace?.title ?? '') === key)
+    ?? workspaces.find((workspace) => String(workspace?.title ?? '').toLowerCase() === lower)
+    ?? workspaces.find((workspace) => String(workspace?.path ?? '') === key)
+    ?? workspaces.find((workspace) => String(workspace?.path ?? '').toLowerCase() === lower)
+    ?? workspaces.find((workspace) => base(workspace?.path) === lower);
+  return String(match?.id ?? '');
+}
 
 /** Per-user state that must outlive a page (the floating window has its own storage). */
 function stateFilePath() {
@@ -187,6 +236,8 @@ export function apply(ctx, rawConfig) {
     savedState.idleMinutes ?? config.idleMinutes,
     clampIdle(config.idleMinutes, DEFAULTS.idleMinutes),
   );
+  /** Durable popout memory: project, last Session, and the idle clock. */
+  let memory = sanitizeMemory(savedState.memory);
 
   /** Ring buffer of client-side beacons, used to verify rendering without a browser console. */
   const clientLog = [];
@@ -208,6 +259,8 @@ export function apply(ctx, rawConfig) {
     mode: 'overlay',
   };
   let helper = null;
+  /** Latest "show this session" request; a page that loads late reads it from /ping. */
+  let lastDisplay = null;
   let helperStdoutBuffer = '';
   const upgradeTimers = new Set();
   let disposed = false;
@@ -364,6 +417,15 @@ export function apply(ctx, rawConfig) {
       if (clientLog.length > 40) clientLog.shift();
       return;
     }
+    if (message?.type === 'external-open') {
+      clientLog.push({
+        time: Date.now(),
+        event: 'external-open',
+        detail: String(message.url ?? ''),
+      });
+      if (clientLog.length > 40) clientLog.shift();
+      return;
+    }
     if (message?.type === 'window-ready') {
       helperState.windowReady = true;
       helperState.mode = 'window';
@@ -409,7 +471,7 @@ export function apply(ctx, rawConfig) {
   const readJsonBody = (req) => new Promise((resolve) => {
     let body = '';
     req.setEncoding?.('utf8');
-    req.on('data', (chunk) => { body += chunk; if (body.length > 4096) body = body.slice(0, 4096); });
+    req.on('data', (chunk) => { body += chunk; if (body.length > 262_144) body = body.slice(0, 262_144); });
     req.on('end', () => resolve(body));
     req.on('error', () => resolve(''));
   });
@@ -468,6 +530,11 @@ export function apply(ctx, rawConfig) {
     } catch (error) {
       diagnostics.push(`permissions: ${error instanceof Error ? error.message : String(error)}`);
     }
+    const fallbackKey = typeof config.fallbackWorkspace === 'string' ? config.fallbackWorkspace.trim() : '';
+    const fallbackWorkspaceId = resolveConfiguredWorkspace(workspaces, fallbackKey);
+    if (fallbackKey !== '' && fallbackWorkspaceId === '') {
+      diagnostics.push(`fallbackWorkspace not found: ${fallbackKey}`);
+    }
     return {
       config: {
         hotkey: String(config.hotkey),
@@ -475,15 +542,18 @@ export function apply(ctx, rawConfig) {
         hotkeyModifiers: helperState.modifiers,
         idleMinutes,
         focusOnHotkey: config.focusOnHotkey !== false,
+        fallbackWorkspace: fallbackKey,
       },
       helper: { ...helperState },
       mode: helperState.windowReady ? 'window' : 'overlay',
       workspaces,
-      // First-run default: the project the user actually works in (most
-      // sessions), then the most recently touched one.
+      // Configured fallback first (a title or path such as dsh-default), then
+      // the historical "most sessions" heuristic, then the first workspace.
+      fallbackWorkspaceId,
       defaultWorkspaceId: workspaces.length === 0 ? '' : [...workspaces]
         .sort((left, right) => (right.sessionCount - left.sessionCount)
           || right.updatedAt.localeCompare(left.updatedAt))[0].id,
+      memory: { ...memory },
       defaultDirectory,
       presets,
       permissions,
@@ -534,12 +604,62 @@ export function apply(ctx, rawConfig) {
     res.end(JSON.stringify({ idleMinutes }));
   };
 
+  /**
+   * Durable popout memory. The floating page lives at an ephemeral port, so
+   * its origin (and therefore localStorage) changes whenever the Host restarts;
+   * this route keeps the remembered project and Session stable across that.
+   */
+  const memoryHandler = async (req, res) => {
+    if (req.method !== 'POST') {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ memory }));
+      return;
+    }
+    const body = await readJsonBody(req);
+    try {
+      const patch = JSON.parse(body || '{}');
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        throw new Error('memory patch must be an object');
+      }
+      const next = {};
+      for (const key of ['workspaceId', 'sessionId', 'presetId']) {
+        if (!(key in patch)) continue;
+        if (patch[key] !== null && typeof patch[key] !== 'string') {
+          throw new Error(`memory.${key} must be a string or null`);
+        }
+        next[key] = patch[key] === null ? '' : patch[key].slice(0, 200);
+      }
+      for (const key of ['hiddenAt', 'lastActivityAt']) {
+        if (!(key in patch)) continue;
+        const value = Number(patch[key]);
+        if (!Number.isFinite(value) || value < 0) {
+          throw new Error(`memory.${key} must be a non-negative number`);
+        }
+        next[key] = value;
+      }
+      if ('summonBaseline' in patch) {
+        if (!Array.isArray(patch.summonBaseline)) throw new Error('memory.summonBaseline must be an array');
+        next.summonBaseline = patch.summonBaseline.slice(0, 500).map((item) => String(item).slice(0, 200));
+      }
+      if (Object.keys(next).length === 0) throw new Error('no supported memory field in the request');
+      memory = sanitizeMemory({ ...memory, ...next });
+      writeStateFile({ memory });
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ memory }));
+      return;
+    } catch (error) {
+      res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }));
+    }
+  };
+
   const pingHandler = (req, res) => {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
     res.end(JSON.stringify({
       seq: broadcastSeq,
       waiting: waiters.size,
       helper: { running: helperState.running, error: helperState.error },
+      display: lastDisplay !== null && Date.now() - lastDisplay.at < 15_000 ? lastDisplay : null,
       now: Date.now(),
     }));
   };
@@ -627,7 +747,10 @@ export function apply(ctx, rawConfig) {
     } else if (force === 'open-session') {
       let sessionId = '';
       try { sessionId = String(JSON.parse(body || '{}').sessionId ?? ''); } catch { /* ignore */ }
-      if (sessionId !== '') broadcast({ type: 'navigate', sessionId, time: Date.now() });
+      if (sessionId !== '') {
+        lastDisplay = { sessionId, at: Date.now() };
+        broadcast({ type: 'navigate', sessionId, time: Date.now() });
+      }
     } else if (force === 'open' || force === 'close') {
       broadcast({ type: force, time: Date.now() });
     } else {
@@ -639,6 +762,7 @@ export function apply(ctx, rawConfig) {
 
   ctx.effect(() => {
     const offState = ctx.webServer.register({ kind: 'exact', path: ROUTE_STATE, handler: stateHandler });
+    const offMemory = ctx.webServer.register({ kind: 'exact', path: ROUTE_MEMORY, handler: memoryHandler });
     const offTrigger = ctx.webServer.register({ kind: 'exact', path: ROUTE_TRIGGER, handler: triggerHandler });
     const offLog = ctx.webServer.register({ kind: 'exact', path: ROUTE_CLIENT_LOG, handler: clientLogHandler });
     const offPing = ctx.webServer.register({ kind: 'exact', path: ROUTE_PING, handler: pingHandler });
@@ -646,6 +770,7 @@ export function apply(ctx, rawConfig) {
     const offWait = ctx.webServer.register({ kind: 'exact', path: ROUTE_WAIT, handler: waitHandler });
     return () => {
       offState?.();
+      offMemory?.();
       offTrigger?.();
       offLog?.();
       offPing?.();

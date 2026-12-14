@@ -27,7 +27,11 @@
 
 **闲置计时从「隐藏」开始算**，不是从最后一条消息算：09:00 唤出、09:08 隐藏，那么 09:18 之前再唤出，仍然恢复那段对话；一次都没发过消息的会话会被直接复用，不会浪费一个新会话。
 
-**项目记忆**只跟随悬浮窗自己的对话：隐藏时读「这个窗口当前打开的是哪条会话」，记住它的项目；主窗口的活动不会影响它。
+计时用的是「隐藏时间」和「最后活动时间」里较新的那个：正常失焦隐藏会写隐藏时间；但休眠、退出 App、崩溃或 WebView 被挂起时 blur 不会触发，隐藏时间可能停在 0（被"显示这条会话"请求清零后）或停在上一次隐藏，只看它就会让闲置规则永远不触发——所以两处取最大值兜底。
+
+如果唤出前有别的插件发了"显示这条会话"的请求（`/hotkey-popout/trigger` 的 `open-session`），闲置规则会让位：客户端会等 260ms 再读一次状态，只要期间导航到达（或 5 秒内收到过显示请求），就恢复那条会话而不是新建；`createSession` 之前还会再检查一次，避免晚到的导航被覆盖。
+
+**项目记忆**由 Host 持久化在 `~/.dsh/hotkey-popout.json` 的 `memory` 字段，不再依赖 WebView 的 localStorage，所以 App 重启、端口变化或 helper 重编译都不会丢。取值顺序是：记忆 → `fallbackWorkspace`（默认 `dsh-default`，按 id / title / path 匹配）→ 会话数最多的 workspace → 第一个 workspace。旧版本的 localStorage 记忆会在首次加载时一次性迁移。
 
 窗口里渲染的就是 Harness 本体，所以 Markdown、工具调用卡片、审批、plan 模式、附件、斜杠命令、模型/权限选择器全都是原生的。悬浮窗创建的会话会出现在侧边栏，可以回到主窗口继续聊。
 
@@ -41,6 +45,7 @@
   config:
     hotkey: Option+Space   # 例如 Cmd+Shift+K、Ctrl+Alt+J、F13（修饰键 + 一个按键）
     idleMinutes: 10        # 0 表示关闭「闲置自动新会话」
+    fallbackWorkspace: dsh-default  # 记忆为空时优先使用的项目（id / title / path）
     nativeWindow: true     # false 表示不启用悬浮窗（插件将不起作用）
     windowSize: 920x720    # 悬浮窗初始尺寸（pt）
     globalHotkey: true
@@ -62,7 +67,8 @@
 
 * **`index.js`（Host）** —— 负责 helper 进程与它的 JSON 行协议，并提供窗口所需的接口：
 
-  * `GET /hotkey-popout/state` —— 配置、helper 状态、项目、agent preset、权限 preset；
+  * `GET /hotkey-popout/state` —— 配置、helper 状态、项目、`fallbackWorkspaceId`、持久化记忆、agent preset、权限 preset；
+  * `GET/POST /hotkey-popout/memory` —— 读写项目 / 会话 / 闲置计时记忆（Host 持久化）；
   * `GET /hotkey-popout/wait?since=N` —— 长轮询；helper 一按键，挂起的请求立刻返回（流式响应会被服务的 gzip 中间件缓冲，所以用轮询）；
   * `GET /hotkey-popout/ping` —— 序列号，供兜底轮询；
   * `POST /hotkey-popout/trigger` —— `toggle-window` / `show-window` / `hide-window` / `reload-window`，或直接 toggle（用于测试与窗口按钮）；
@@ -71,7 +77,7 @@
 
   helper 只在 web server 开始监听后才启动，因为悬浮窗需要 App 的认证 URL：冷启动会重试最多一分钟；若仍拿不到，helper 以「无窗口」方式启动，并在 URL 出现后自动升级。原因会写在 `state.helper.windowError` 里。
 
-* **`client.js`（Client）** —— 只有一条路径：悬浮窗页面里驱动真实 App 的导航（`uiWorkspace.openSession` / `startSession`），在主窗口里注册「闲置后新会话」设置项和 helper 不可用时的红字提示。旧的自绘卡片已移除，所以没有 helper 时插件不显示任何界面。
+* **`client.js`（Client）** —— 只有一条路径：悬浮窗页面里驱动真实 App 的导航（`uiWorkspace.openSession` / `connectWorkspace`），在主窗口里注册「闲置后新会话」设置项和 helper 不可用时的红字提示。新建会话前会等 workspace/session 列表进入 ready；创建或打开失败会写 `/hotkey-popout/client-log`（`new-session-timeout` / `new-session-failed` / `open-session-failed`），不会静默停在旧会话。旧的自绘卡片已移除，所以没有 helper 时插件不显示任何界面。
 
 ### 为什么需要原生 helper
 
@@ -89,8 +95,8 @@ DSH 的 Host 以纯 Node 方式运行（`ELECTRON_RUN_AS_NODE=1`）在 Electron 
 * 窗口是第二份 WebKit 页面，会多占一份内存；已预先加载，首次唤出仍需等页面首次加载（插件启动后约 2 秒）。
 * 原生 helper 在本机编译，需要 Xcode 命令行工具。
 * helper 聚焦时会作为一个 accessory 应用出现在菜单栏，名字是 `dsh-hotkey-helper-arm64`。
-* 安装或更新 Client 部分后，需刷新一次 App 窗口（`⌘ R`），设置项才会加载。
-* 悬浮窗是 Web 应用的第二份渲染，它在 WebView 的 `localStorage` 里维护自己的会话 id。
+* 安装或更新 Client 部分后，需刷新一次 App 窗口（`⌘ R`），设置项才会加载；修改 Host 部分（`index.js`）后需重启 App。
+* 悬浮窗是 Web 应用的第二份渲染，记忆和闲置计时在 Host 的 `~/.dsh/hotkey-popout.json`，WebView 的 localStorage 仅用于旧版本一次性迁移。
 
 ## 文件
 
