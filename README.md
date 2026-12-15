@@ -1,115 +1,166 @@
-# DeepSeek Harness 悬浮窗插件（`@local/dsh-hotkey-popout`）
+# 快捷键悬浮窗（`@local/dsh-hotkey-popout`）
 
 **[English](README.en.md)** | 简体中文
 
-在 Mac 上用**一个快捷键**，从任何 App 里唤出 DeepSeek Harness 的悬浮对话窗。
+在 Mac 上用**一个全局快捷键**，从任何 App 里唤出 DeepSeek Harness 的悬浮窗：窗口浮在当前应用之上，渲染的就是 Harness 本体，再按一次即隐藏。
 
-按 **⌥ Space** → 窗口出现在**鼠标所在的那块屏幕**上，浮在当前 App 之上；再按一次、按 `Esc`、点击别的 App 或切换窗口，它就消失。
+![悬浮窗浮在正在使用的应用之上，按 ⌥Space 唤起](assets/popout-over-app.svg)
 
-<p align="center">
-  <a href="assets/popout.png"><img src="assets/popout.png" height="200" alt="悬浮窗（窄）"></a>
-  <a href="assets/popout-wide.png"><img src="assets/popout-wide.png" height="200" alt="悬浮窗（宽）"></a>
-</p>
+下面是真实的悬浮窗（渲染的就是完整 Harness 应用）：
 
-## 功能
+![悬浮窗宽态：渲染完整 Harness 应用](assets/popout-wide.png)
+
+![平台](https://img.shields.io/badge/platform-macOS-555)
+![类型](https://img.shields.io/badge/DSH-local%20link%20plugin-blue)
+![构建](https://img.shields.io/badge/build-%E6%97%A0%E6%9E%84%E5%BB%B6%E6%AD%A5%EF%BC%8C%E9%A6%96%E8%BF%90%E8%A1%8C%E6%8C%89%E9%9C%80%E7%BC%96%E8%AF%91-success)
+![权限](https://img.shields.io/badge/%E6%9D%83%E9%99%90-%E6%97%A0%E9%9C%80%E8%BE%85%E5%8A%A9%E5%8A%9F%E8%83%BD-informational)
+
+## 目录
+
+- [它能做什么](#它能做什么)
+- [安装](#安装)
+- [使用指南](#使用指南)
+- [配置](#配置)
+- [工作原理](#工作原理)
+- [限制](#限制)
+- [故障排查](#故障排查)
+- [文件](#文件)
+- [二次开发](#二次开发)
+- [License](#license)
+
+## 它能做什么
+
+- 在任意 App 前台按 `⌥Space`（默认），在**鼠标所在屏幕**唤出悬浮窗，可覆盖全屏应用、跨所有 Space。
+- 窗口渲染完整的 Harness Web 应用：Markdown、工具卡片、审批、附件、斜杠命令、模型/权限选择器全部原生可用。
+- 失焦自动隐藏；可**固定（pin）**后与主窗口并排使用。
+- 闲置一段时间后再次唤出自动开新会话，旧会话保留在侧边栏；**固定期间暂停闲置计时**。
+- 配套插件 [`dsh-selection-toolbar`](../dsh-selection-toolbar) 可把划词处理结果直接弹进本悬浮窗。
+- 窗口位置按显示器记忆、尺寸全局记忆。
+
+## 安装
+
+**前置条件**：
+
+- 仅支持 macOS；需要 **DeepSeek Harness 0.2.2 或更高版本**（当前在 0.3.0 验证；0.2.2 之前的认证 API 与本插件不兼容）。
+- 需要 Xcode 命令行工具（Apple 官方编译工具链，约 1–2GB，**无需安装完整 Xcode**）。用 `xcrun --find swiftc` 验证，缺失则运行 `xcode-select --install`，在弹出的系统向导里安装后重开终端即可。
+
+本插件为纯 ESM、无 install/build 步骤，原生 helper 在首次运行时按需编译。
+
+两种安装方式任选其一：
+
+1. **图形界面**：打开 DeepSeek Harness → 插件（Plugins）→ 添加插件（Add plugin）→ 选择本地目录 → 选中本仓库目录。
+2. **让 Agent 安装**：在对话中要求 Agent 调用 `plugin_manager` 安装本地 bundle，路径填本仓库的**绝对路径**，例如 `/Users/<你>/code/dsh-hotkey-popout`。
+
+安装后重启 App 让 Host 插件生效（若暂不重启，已打开的窗口需按 `⌘R` 刷新才能加载 Client 设置行）。首次启动时 `index.js` 会用 `xcrun swiftc` 编译 `native/hotkey-helper.swift`（约 2 秒），产物写入 `~/Library/Caches/dsh-hotkey-popout/`，源码更新后自动重编译。
+
+**验证安装**：在 **设置 → 通用** 看到「闲置后新会话」一行即说明 Client 已加载；在别的 App 前台按 `⌥Space`，悬浮窗出现即成功。若 helper 异常，该行会显示红字原因与手动编译命令。
+
+## 使用指南
+
+### 唤起、隐藏与窗口操作
 
 | 操作 | 效果 |
 | --- | --- |
-| `⌥ Space`（系统全局） | 在鼠标所在屏幕唤出悬浮窗 |
-| 再按 `⌥ Space` / `Esc` / 点击其他 App | 隐藏 |
-| 聚焦窗口时 `⌘ N` | 新建会话（App 自身绑定的是 `⌥⌘N`） |
-| 聚焦窗口时 `⌘ W` | 隐藏悬浮窗 |
-| 隐藏时长 ≥ `idleMinutes`（默认 10 分钟） | 下次唤出自动新建会话，旧会话仍留在侧边栏 |
-| 拖动顶部 | 移动窗口，**位置按屏幕分别记忆** |
-| 拖动任意边或角 | 缩放（最小 360×320），**尺寸所有屏幕共用** |
-| 会话标题栏的 📌（会话菜单左边）或 `⌘⇧P` | 固定窗口：失焦不再隐藏，可与主窗口并排使用 |
-| `Enter` / `Shift+Enter` | 发送 / 换行 |
+| `⌥Space`（系统全局） | 在鼠标所在屏幕唤出悬浮窗 |
+| 再按 `⌥Space` / 点击其他 App（失焦） | 隐藏 |
+| 窗口聚焦时 `⌘N` | 新建会话 |
+| 窗口聚焦时 `⌘W` | 隐藏悬浮窗 |
+| `⌘⇧P` 或会话标题栏的固定图标 | 固定 / 取消固定 |
+| 拖动顶部条 | 移动窗口（位置按显示器分别记忆） |
+| 拖动边或角 | 缩放（最小 360×320，尺寸所有屏幕共用） |
 
-**闲置计时从「隐藏」开始算**，不是从最后一条消息算：09:00 唤出、09:08 隐藏，那么 09:18 之前再唤出，仍然恢复那段对话；一次都没发过消息的会话会被直接复用，不会浪费一个新会话。
+### 闲置与自动新会话
 
-计时用的是「隐藏时间」和「最后活动时间」里较新的那个：正常失焦隐藏会写隐藏时间；但休眠、退出 App、崩溃或 WebView 被挂起时 blur 不会触发，隐藏时间可能停在 0（被"显示这条会话"请求清零后）或停在上一次隐藏，只看它就会让闲置规则永远不触发——所以两处取最大值兜底。
+- 计时从窗口**隐藏**开始，而不是从最后一条消息开始。隐藏时长达到 `idleMinutes`（默认 10 分钟，`0` 关闭）后，下次唤出会新建会话；未超时则恢复原会话。
+- 实际计时取「隐藏时间」与「最后活动时间」中较新的一个，系统休眠或页面被挂起后仍能正确计时。
+- **固定（pin）期间暂停闲置计时**：固定的窗口不会因失焦隐藏，也不会推进闲置时钟；取消固定时会重置时钟，避免一取消就因旧时间戳立刻新建会话。
 
-如果唤出前有别的插件发了"显示这条会话"的请求（`/hotkey-popout/trigger` 的 `open-session`），闲置规则会让位：客户端会等 260ms 再读一次状态，只要期间导航到达（或 5 秒内收到过显示请求），就恢复那条会话而不是新建；`createSession` 之前还会再检查一次，避免晚到的导航被覆盖。
+### 项目记忆
 
-**项目记忆**由 Host 持久化在 `~/.dsh/hotkey-popout.json` 的 `memory` 字段，不再依赖 WebView 的 localStorage，所以 App 重启、端口变化或 helper 重编译都不会丢。取值顺序是：记忆 → `fallbackWorkspace`（默认 `dsh-default`，按 id / title / path 匹配）→ 会话数最多的 workspace → 第一个 workspace。旧版本的 localStorage 记忆会在首次加载时一次性迁移。
+悬浮窗记住自己打开过的项目与会话，由 Host 持久化在 `~/.dsh/hotkey-popout.json`，App 重启、端口变化、helper 重编译都不丢失。项目取值顺序为：
 
-窗口里渲染的就是 Harness 本体，所以 Markdown、工具调用卡片、审批、plan 模式、附件、斜杠命令、模型/权限选择器全都是原生的。悬浮窗创建的会话会出现在侧边栏，可以回到主窗口继续聊。
+1. 上次记住的项目；
+2. `fallbackWorkspace`（按 id / 标题 / 路径 / 路径末段匹配，默认 `dsh-default`）；
+3. 会话数最多的项目；
+4. 第一个项目。
 
 ## 配置
 
-在 profile 补丁（`~/.dsh/profiles/<profile>/cordis.patch.yml`）或本包的 `cordis.patch.yml` 中覆盖：
+在本包 `cordis.patch.yml` 或 profile 补丁 `~/.dsh/profiles/<profile>/cordis.patch.yml` 的 `config` 下覆盖；非法或缺失值回退默认。本地 link 插件直接改包内 `cordis.patch.yml` 最简单；profile 补丁适合不想改动插件目录的场景（桌面端的 `<profile>` 通常是 `desktop`）。
+
+| 配置键 | 默认值 | 说明 |
+| --- | --- | --- |
+| `hotkey` | `Option+Space` | 全局快捷键，修饰键 + 单键；功能键支持 `F1`–`F12`，至少需要一个修饰键 |
+| `idleMinutes` | `10` | 闲置多少分钟后下次唤出新会话；`0` 关闭，范围 0–1440 |
+| `focusOnHotkey` | `true` | 触发时把 Harness App 置前 |
+| `fallbackWorkspace` | `dsh-default` | 无记忆项目时的回退项目（id / title / path） |
+| `windowSize` | `920x720` | 初始窗口尺寸（pt），格式 `宽x高` |
+| `globalHotkey` | `true` | 高级：`false` 时不启动 helper、不显示悬浮窗，仅保留设置行 |
+| `nativeWindow` | `true` | 高级：`false` 或非 macOS 时不建原生悬浮窗 |
+| `helperPath` | `''` | 高级：显式指定 helper 二进制；留空则按需编译 |
 
 ```yaml
 - id: hotkey-popout
   name: '@local/dsh-hotkey-popout'
   config:
-    hotkey: Option+Space   # 例如 Cmd+Shift+K、Ctrl+Alt+J、F13（修饰键 + 一个按键）
-    idleMinutes: 10        # 0 表示关闭「闲置自动新会话」
-    fallbackWorkspace: dsh-default  # 记忆为空时优先使用的项目（id / title / path）
-    nativeWindow: true     # false 表示不启用悬浮窗（插件将不起作用）
-    windowSize: 920x720    # 悬浮窗初始尺寸（pt）
-    globalHotkey: true
-    helperPath: ''         # 可选：自定义 helper 可执行文件路径
+    hotkey: Option+Space        # 例如 Cmd+Shift+K、Ctrl+Alt+J、F12
+    idleMinutes: 10             # 0 表示关闭「闲置自动新会话」
+    fallbackWorkspace: dsh-default
 ```
 
-非法或缺失的值会回退到默认值。**设置 → 通用 → 闲置后新会话** 也可以改 `idleMinutes`，写入 `~/.dsh/hotkey-popout.json`，立即生效。
+> **注意：**`idleMinutes` 也可在 **设置 → 通用 → 闲置后新会话** 运行时修改，写入 `~/.dsh/hotkey-popout.json`，优先级高于补丁且立即生效。
 
 ## 工作原理
 
-两部分 + 一个小的原生 helper。
+插件由三部分组成，完整的路由、事件协议与调试方法见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
-* **`native/hotkey-helper.swift`** —— 一个 AppKit 进程，负责原生体验的两块：
-
-  * 注册 Carbon 全局热键（`RegisterEventHotKey`），**不需要辅助功能/输入监控权限**，在其他 App 前台时也能触发；
-  * 托管一个透明无边框的 `NSPanel`，里面是 `WKWebView`，以 *窗口模式* 渲染 Harness Web 应用。窗口在隐藏时预先加载（首次唤出即可见）、加入所有 Space（可覆盖全屏 App）、跟随鼠标所在屏幕、支持顶部拖拽和四边缩放、失焦自动隐藏。
-
-  **Swift 源码是唯一事实来源**：只有当 `bin/dsh-hotkey-helper-<arch>` 比源码新时才会复用，否则用 `xcrun swiftc` 编译到 `~/Library/Caches/dsh-hotkey-popout/`（包目录只读时也能用），失败再回退到 `bin/`。编译需要 Xcode 命令行工具，约 2 秒，结果按源码版本缓存。
-
-* **`index.js`（Host）** —— 负责 helper 进程与它的 JSON 行协议，并提供窗口所需的接口：
-
-  * `GET /hotkey-popout/state` —— 配置、helper 状态、项目、`fallbackWorkspaceId`、持久化记忆、agent preset、权限 preset；
-  * `GET/POST /hotkey-popout/memory` —— 读写项目 / 会话 / 闲置计时记忆（Host 持久化）；
-  * `GET /hotkey-popout/wait?since=N` —— 长轮询；helper 一按键，挂起的请求立刻返回（流式响应会被服务的 gzip 中间件缓冲，所以用轮询）；
-  * `GET /hotkey-popout/ping` —— 序列号，供兜底轮询；
-  * `POST /hotkey-popout/trigger` —— `toggle-window` / `show-window` / `hide-window` / `reload-window`，或直接 toggle（用于测试与窗口按钮）；
-  * `POST /hotkey-popout/settings` —— 写入 `idleMinutes`；
-  * `/hotkey-popout/client-log` —— 面板上报的信标，用于无浏览器控制台时核验渲染。
-
-  helper 只在 web server 开始监听后才启动，因为悬浮窗需要 App 的认证 URL：冷启动会重试最多一分钟；若仍拿不到，helper 以「无窗口」方式启动，并在 URL 出现后自动升级。原因会写在 `state.helper.windowError` 里。
-
-* **`client.js`（Client）** —— 只有一条路径：悬浮窗页面里驱动真实 App 的导航（`uiWorkspace.openSession` / `connectWorkspace`），在主窗口里注册「闲置后新会话」设置项和 helper 不可用时的红字提示。新建会话前会等 workspace/session 列表进入 ready；创建或打开失败会写 `/hotkey-popout/client-log`（`new-session-timeout` / `new-session-failed` / `open-session-failed`），不会静默停在旧会话。旧的自绘卡片已移除，所以没有 helper 时插件不显示任何界面。
+- **`native/hotkey-helper.swift`（原生 helper）**：一个 AppKit 进程。用 Carbon `RegisterEventHotKey` 注册全局热键（**无需辅助功能/输入监控权限**，其他 App 前台也能触发）；用 `NSPanel` + `WKWebView` 承载无边框悬浮窗，窗口隐藏时预热、加入所有 Space、跟随鼠标屏幕、失焦自动隐藏。窗口模式靠文档加载前注入 `window.__DSHP_WINDOW__ = true` 标识。
+- **`index.js`（Host）**：管理 helper 生命周期与 JSON-line 协议，注册 7 条本地 HTTP 路由（状态、记忆、长轮询事件、ping、触发、设置、探针日志），并负责悬浮窗认证 URL 的获取与冷启动重试。
+- **`client.js`（Client）**：在悬浮窗页面驱动真实 App 的会话导航（`connectWorkspace` / `openSession`）、闲置与固定逻辑、固定按钮与窗口快捷键；在主窗口注册设置行与 helper 异常红字。
 
 ### 为什么需要原生 helper
 
-DSH 的 Host 以纯 Node 方式运行（`ELECTRON_RUN_AS_NODE=1`）在 Electron 主进程下，插件拿不到 `globalShortcut` 和 `BrowserWindow`。一个独立的 AppKit 进程是用最小代价同时拿到**真正的系统级快捷键**和**可漂浮于任意 Space 的真实窗口**的方式。
-
-## 窗口行为
-
-窗口显示的是 Harness 自己的外观，所以深浅色由 App 的设置决定。
-
-窗口几何存在 `UserDefaults`：`dshp.window.frames` 每个显示器只存原点，`dshp.window.size` 存一份所有屏幕共用的尺寸。于是副屏上拖到的位置会记住，而缩放一次后在任何屏幕都以这个大小打开。
+DSH Host 以纯 Node 方式（`ELECTRON_RUN_AS_NODE=1`）运行在 Electron 主进程下，插件拿不到 `globalShortcut` 和 `BrowserWindow`。独立的 AppKit 进程是用最小代价同时获得**真正的系统级热键**和**可漂浮于任意 Space 的真实窗口**的方式。
 
 ## 限制
 
-* 仅支持 macOS。helper 不可用时（其他平台、没装 Xcode 命令行工具、编译失败）插件不渲染任何东西，**设置 → 通用** 会显示红字说明原因和需要执行的编译命令。
-* 窗口是第二份 WebKit 页面，会多占一份内存；已预先加载，首次唤出仍需等页面首次加载（插件启动后约 2 秒）。
-* 原生 helper 在本机编译，需要 Xcode 命令行工具。
-* helper 聚焦时会作为一个 accessory 应用出现在菜单栏，名字是 `dsh-hotkey-helper-arm64`。
-* 安装或更新 Client 部分后，需刷新一次 App 窗口（`⌘ R`），设置项才会加载；修改 Host 部分（`index.js`）后需重启 App。
-* 悬浮窗是 Web 应用的第二份渲染，记忆和闲置计时在 Host 的 `~/.dsh/hotkey-popout.json`，WebView 的 localStorage 仅用于旧版本一次性迁移。
+- 仅支持 macOS。helper 不可用（非 macOS、未装 Xcode 命令行工具、编译失败）时插件不渲染悬浮窗，仅在设置行显示红字与编译命令。
+- 悬浮窗是第二份 WebKit 页面，会多占一份内存；预热后首次唤出仍需等待页面首次加载。
+- helper 聚焦时会以 accessory 应用出现在菜单栏，名称形如 `dsh-hotkey-helper-arm64`。
+- 窗口外观跟随 Harness App 的深浅色设置，而非系统外观。
+
+## 故障排查
+
+| 现象 | 原因 / 排查 | 处理 |
+| --- | --- | --- |
+| 按快捷键完全无反应 | helper 未运行或编译失败；看设置行红字或 `state.helper.error` | 安装 Xcode CLT，按红字命令手动 `xcrun swiftc -O -o bin/dsh-hotkey-helper-arm64 native/hotkey-helper.swift` |
+| 提示热键被占用 | `RegisterEventHotKey` 返回非 noErr，helper 启动失败 | 修改 `hotkey` 换一组组合键 |
+| helper 在跑但窗口白屏/撞登录墙 | 认证 URL 未取到；见 `state.helper.windowError` | 用 `reload-window` 触发恢复；冷启动会自动重试，详见架构文档 |
+| 闲置后没有按预期新建/恢复 | 固定会暂停计时；`idleMinutes=0` 会关闭规则 | 取消固定或检查设置值 |
+| 改了代码不生效 | Client 与 Host 生效方式不同 | 改 `client.js` 后按 `⌘R` 刷新；改 `index.js` 后重启 App；改 Swift 后自动重编译 |
 
 ## 文件
 
-```
-index.js                     Host 插件：helper 生命周期、路由、目录数据
-client.js                    Client 插件：设置项、会话唤起、固定、快捷键
-cordis.patch.yml             Bundle 补丁，插入插件行
+```text
+index.js                     Host 插件：helper 生命周期、HTTP 路由、目录数据
+client.js                    Client 插件：设置行、会话唤起、固定、窗口快捷键
+cordis.patch.yml             Bundle 补丁与默认配置
 native/hotkey-helper.swift   macOS 全局热键 + 悬浮窗（源码，唯一事实来源）
-bin/                         生成的 helper 二进制（已 gitignore，按需编译）
+bin/                         本机按需编译的 helper 二进制（gitignore，不入库）
+docs/ARCHITECTURE.md         深入架构、路由与协议参考
 locale/{en,zh}.json          插件名称与描述
 icon.svg                     插件图标
-assets/popout*.png           README 截图（点击可看原图）
+assets/                      README 配图（真实截图 + 示意图）
 ```
+
+## 二次开发
+
+纯 ESM、无构建步骤，改动闭环很短：
+
+- 改 `client.js`（窗口内 UI/行为）→ 窗口 `⌘R` 刷新即可。
+- 改 `index.js`（Host 路由、helper 管理）→ 重启 App。
+- 改 `native/hotkey-helper.swift` → 按文件 mtime 自动重新编译，缓存目录 `~/Library/Caches/dsh-hotkey-popout/`。
+- 路由清单、长轮询事件、helper 双向协议、持久化 schema、常见扩展任务（加热键动作、加广播事件、加窗口命令）见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## License
 

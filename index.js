@@ -320,24 +320,24 @@ export function apply(ctx, rawConfig) {
       // migration): signed URLs are now minted by the Token provider and
       // contributed through webserver/entry-url. Emit with the WebServer as
       // thisArg so webServer-isolated listeners — including Token — receive it.
-      let authenticated = origin;
-      try {
-        /** @type {Array<{ label?: string; url?: unknown; open?: boolean }>} */
-        const entries = [];
-        ctx.emit(server, 'webserver/entry-url', origin, entries);
-        const signed = entries.find((entry) => entry
-          && typeof entry.url === 'string'
-          && entry.url.startsWith('http'))?.url;
-        if (signed) {
-          authenticated = signed;
-        } else {
-          logger.warn('no webserver/entry-url contribution; the floating window may hit the login wall');
-        }
-      } catch (emitError) {
-        logger.warn('webserver/entry-url failed; falling back to an unsigned origin:', emitError);
+      //
+      // A URL without `token=` would render the Host's "Connect to this Host"
+      // login wall inside the panel. Treat that as "not ready" (return '') so
+      // the cold-boot retry / self-heal loop keeps waiting instead of spawning
+      // a helper that permanently holds an unsigned URL.
+      /** @type {Array<{ label?: string; url?: unknown; open?: boolean }>} */
+      const entries = [];
+      ctx.emit(server, 'webserver/entry-url', origin, entries);
+      const signed = entries.find((entry) => entry
+        && typeof entry.url === 'string'
+        && entry.url.startsWith('http'))?.url;
+      if (typeof signed !== 'string' || !/[?&]token=/.test(signed)) {
+        helperState.windowError = 'signed entry URL unavailable (no token yet)';
+        logger.warn('webserver/entry-url gave no signed URL yet; waiting to avoid the login wall');
+        return '';
       }
       helperState.windowError = '';
-      return `${authenticated}${authenticated.includes('?') ? '&' : '?'}dshp=window`;
+      return `${signed}${signed.includes('?') ? '&' : '?'}dshp=window`;
     } catch (error) {
       helperState.windowError = error instanceof Error ? error.message : String(error);
       return '';
@@ -837,6 +837,25 @@ export function apply(ctx, rawConfig) {
       startHelper();
     };
     attempt();
+    // Launch-token rotation guard: the Host's launch token changes when the
+    // app restarts, which silently invalidates the URL a long-lived helper was
+    // spawned with (its WKWebView then shows the "Connect to this Host" login
+    // wall). Periodically re-mint the signed URL; when its token differs from
+    // the one the running helper holds, rebuild the helper in place.
+    const tokenGuard = setInterval(() => {
+      if (disposed || helper === null || windowUrl === '') return;
+      const fresh = buildWindowUrl();
+      if (fresh === '' || fresh === windowUrl) return;
+      const tokenOf = (value) => {
+        try { return new URL(value).searchParams.get('token') ?? ''; } catch { return ''; }
+      };
+      if (tokenOf(fresh) === tokenOf(windowUrl)) return;
+      logger.info('launch token rotated; rebuilding the helper with a fresh signed URL');
+      windowUrl = fresh;
+      stopHelper();
+      setTimeout(() => { if (!disposed && helper === null) startHelper(); }, 300);
+    }, 5000);
+    upgradeTimers.add(tokenGuard);
     return () => {
       if (retry !== null) clearTimeout(retry);
       for (const timer of upgradeTimers) clearInterval(timer);

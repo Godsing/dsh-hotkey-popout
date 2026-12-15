@@ -1,4 +1,7 @@
 node_modules/
 bin/
-docs/
 .DS_Store
+# Keep docs/ markdown in version control; only local screenshots stay out.
+docs/*.png
+docs/*.jpg
+docs/*.jpeg

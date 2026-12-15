@@ -2,174 +2,165 @@
 
 English | **[简体中文](README.md)**
 
-A DeepSeek Harness plugin that puts a floating chat window one keystroke away,
-from **any** app on the Mac.
+Summon a DeepSeek Harness floating panel from any app on your Mac with one global hotkey. The panel floats above your current application, renders the real Harness app, and hides again on the second press.
 
-Press **⌥ Space** → the window opens **on the screen your pointer is on**, over
-whatever app is in front. Press it again, press `Esc`, click another app, or
-switch windows → it disappears.
+![The floating panel above the app you are using, summoned with ⌥Space](assets/popout-over-app.svg)
 
-<p align="center">
-  <a href="assets/popout.png"><img src="assets/popout.png" height="200" alt="Popout, narrow window"></a>
-  <a href="assets/popout-wide.png"><img src="assets/popout-wide.png" height="200" alt="Popout, wide window"></a>
-</p>
+Here is the real panel (it renders the full Harness app):
 
-## Behaviour
+![The floating panel rendering the full Harness app](assets/popout-wide.png)
 
-| Action | Result |
+![Platform](https://img.shields.io/badge/platform-macOS-555)
+![Type](https://img.shields.io/badge/DSH-local%20link%20plugin-blue)
+![Build](https://img.shields.io/badge/build-no%20build%20step%2C%20compiled%20on%20demand-success)
+![Permissions](https://img.shields.io/badge/permissions-no%20Accessibility%20needed-informational)
+
+## Table of contents
+
+- [What it does](#what-it-does)
+- [Install](#install)
+- [Usage](#usage)
+- [Configuration](#configuration)
+- [How it works](#how-it-works)
+- [Limits](#limits)
+- [Troubleshooting](#troubleshooting)
+- [Files](#files)
+- [Developing](#developing)
+- [License](#license)
+
+## What it does
+
+- Press `⌥Space` (default) while any app is frontmost to summon the panel on the **screen under your mouse**, covering full-screen apps and spanning every Space.
+- The panel renders the full Harness web app: Markdown, tool cards, approvals, attachments, slash commands, and the model/permission pickers are all native.
+- It hides automatically on focus loss, or can be **pinned** to sit side by side with the main window.
+- Re-summoning after an idle period starts a fresh session while the old one stays in the sidebar; **the idle clock is suspended while pinned**.
+- The companion plugin [`dsh-selection-toolbar`](../dsh-selection-toolbar) can send text-selection results straight into this panel.
+- Window position is remembered per display and size is shared across displays.
+
+## Install
+
+**Requirements:**
+
+- macOS only, with **DeepSeek Harness 0.2.2 or newer** (verified on 0.3.0; the authentication API used before 0.2.2 is incompatible with this plugin).
+- The Xcode command line tools (Apple’s official toolchain, about 1–2 GB; **the full Xcode app is not required**). Verify with `xcrun --find swiftc`; if missing, run `xcode-select --install`, follow the system prompt, and reopen your terminal afterwards.
+
+The plugin is plain ESM with no install/build step; the native helper is compiled on demand on first run.
+
+Pick either install path:
+
+1. **UI:** open DeepSeek Harness → Plugins → Add plugin → local directory → select this repository folder.
+2. **Ask an agent:** in a conversation, ask the agent to install the local bundle through `plugin_manager`, passing the **absolute path** to this repository, for example `/Users/<you>/code/dsh-hotkey-popout`.
+
+Restart the app afterwards so the Host plugin loads (if you do not restart, an already-open window needs a `⌘R` refresh to load the Client settings row). On first start `index.js` compiles `native/hotkey-helper.swift` with `xcrun swiftc` (about 2 seconds) into `~/Library/Caches/dsh-hotkey-popout/`, and recompiles automatically whenever the source changes.
+
+**Verify:** a “New session after idling” row appears under **Settings → General**, meaning the Client loaded; pressing `⌥Space` from another app shows the panel. If the helper fails, that row shows a red error and the manual compile command.
+
+## Usage
+
+### Summon, hide, and window actions
+
+| Action | Effect |
 | --- | --- |
-| `⌥ Space` (system-wide) | Show the floating window on the screen with the mouse |
-| `⌥ Space` again / `Esc` / click another app | Hide it |
-| `⌘ N` while the window is focused | Start a new session (the app itself binds `⌥⌘N`) |
-| `⌘ W` while the window is focused | Hide the popout |
-| Hidden for ≥ `idleMinutes` (default 10) | The next summon starts a fresh session; the old conversation stays in the sidebar |
-| Drag the top edge | Move the window; its **position** is remembered per display |
-| Drag any edge or corner | Resize (minimum 360×320); the **size is shared** by every display |
-| 📌 in the session header (left of the session menu) or `⌘⇧P` | Pin the window: it stops hiding on focus loss, so it can sit beside the main window |
-| `Enter` / `Shift+Enter` | Send / newline |
+| `⌥Space` (global) | Summon the panel on the screen under the mouse |
+| `⌥Space` again / clicking another app (focus loss) | Hide |
+| `⌘N` while the panel is focused | New session |
+| `⌘W` while focused | Hide the panel |
+| `⌘⇧P` or the pin icon in the session header | Pin / unpin |
+| Drag the top strip | Move the window (position remembered per display) |
+| Drag an edge or corner | Resize (minimum 360×320; size shared across displays) |
 
-The **idle clock starts when the window is hidden**, not when the last message
-was sent: summon it at 09:00, hide it at 09:08, and it still restores that
-conversation any time before 09:18. A session that never got a message is simply
-reused instead of replaced.
+### Idle and auto-new-session
 
-The clock reads the newer of the hide timestamp and the last-activity
-timestamp. A clean focus-loss writes the hide timestamp, but sleep, quitting the
-app, a crash, or a suspended WebView all skip that blur, leaving the timestamp at
-0 (after a "show this session" request cleared it) or at the previous hide —
-which used to keep the idle rule from ever firing. The fallback covers those
-cases; an explicit show-session request keeps the rule away for five seconds.
+- The clock starts when the window is **hidden**, not from the last message. After it stays hidden for `idleMinutes` (default 10 minutes; `0` disables it), the next summon starts a new session; otherwise the previous session is restored.
+- The clock uses the newer of “hidden time” and “last activity time”, so it stays correct after system sleep or a suspended page.
+- **The idle clock is suspended while pinned:** a pinned panel neither hides on focus loss nor advances the clock; unpinning resets the clock so an old timestamp cannot trigger a new session immediately.
 
-The **remembered project** follows this window's own conversation: on hide it
-reads which session this window shows and remembers its project. Activity in the
-main window never affects it.
+### Remembered project
 
-The window renders the Harness app itself, so Markdown, tool cards, approvals,
-plan mode, attachments, slash commands and the model/permission pickers are all
-native. Sessions created here appear in the sidebar and continue in the main
-window like any other.
+The panel remembers the project and session it opened, persisted by the Host in `~/.dsh/hotkey-popout.json`, so it survives restarts, port changes, and helper recompiles. The project resolves in this order:
+
+1. the previously remembered project;
+2. `fallbackWorkspace` (matched by id / title / path / path basename, default `dsh-default`);
+3. the project with the most sessions;
+4. the first project.
 
 ## Configuration
 
-Override in the profile patch (`~/.dsh/profiles/<profile>/cordis.patch.yml`) or
-in this package's `cordis.patch.yml`:
+Override under `config` in this package’s `cordis.patch.yml` or the profile patch `~/.dsh/profiles/<profile>/cordis.patch.yml`; invalid or missing values fall back to defaults. For a local link plugin, editing the package’s own `cordis.patch.yml` is simplest; the profile patch suits anyone who would rather not touch the plugin folder (on desktop, `<profile>` is usually `desktop`).
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `hotkey` | `Option+Space` | Global hotkey: modifiers plus one key; function keys `F1`–`F12`, at least one modifier required |
+| `idleMinutes` | `10` | Minutes hidden before the next summon starts a new session; `0` disables, range 0–1440 |
+| `focusOnHotkey` | `true` | Bring the Harness app to the front when the hotkey fires |
+| `fallbackWorkspace` | `dsh-default` | Fallback project when nothing is remembered (id / title / path) |
+| `windowSize` | `920x720` | Initial window size in points, `widthxheight` |
+| `globalHotkey` | `true` | Advanced: `false` skips the helper and shows no floating panel, keeping only the settings row |
+| `nativeWindow` | `true` | Advanced: `false` or non-macOS skips the native floating panel |
+| `helperPath` | `''` | Advanced: explicit helper binary; empty compiles on demand |
 
 ```yaml
 - id: hotkey-popout
   name: '@local/dsh-hotkey-popout'
   config:
-    hotkey: Option+Space   # Cmd+Shift+K, Ctrl+Alt+J, F13 … (modifiers + one key)
-    idleMinutes: 10        # 0 disables the auto-new-session rule
-    fallbackWorkspace: dsh-default  # project used when memory is empty (id/title/path)
-    nativeWindow: true     # false disables the floating window entirely
-    windowSize: 920x720    # initial floating window size in points
-    globalHotkey: true
-    helperPath: ''         # optional explicit path to the native helper
+    hotkey: Option+Space        # e.g. Cmd+Shift+K, Ctrl+Alt+J, F12
+    idleMinutes: 10             # 0 disables "new session after idling"
+    fallbackWorkspace: dsh-default
 ```
 
-Invalid or missing values fall back to the defaults. The **Settings → General →
-New session after idling** row edits `idleMinutes` through
-`POST /hotkey-popout/settings`, which persists it to `~/.dsh/hotkey-popout.json`.
+> **Note:** `idleMinutes` can also be changed at runtime under **Settings → General → New session after idling**; it is written to `~/.dsh/hotkey-popout.json`, takes precedence over the patch, and applies immediately.
 
-## Architecture
+## How it works
 
-Two halves, plus a small native helper.
+The plugin has three parts. The full route table, event protocol, and debugging guide live in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (Chinese only for now).
 
-* **`native/hotkey-helper.swift`** — a single AppKit process that owns both
-  pieces of the native experience:
-
-  * it registers the Carbon hotkey (`RegisterEventHotKey`), which needs **no
-    Accessibility or Input Monitoring permission** and fires while another app
-    is frontmost;
-  * it hosts a transparent, borderless `NSPanel` with a `WKWebView` that renders
-    the Harness Web app in *window mode*. The panel is pre-warmed while hidden
-    (so the first summon is instant), joins all Spaces (so it appears over
-    full-screen apps), sits on the screen holding the mouse pointer, is dragged
-    by its top strip, resized from every edge, and hides itself when it loses
-    focus.
-
-  The Swift source is authoritative: the Host reuses `bin/dsh-hotkey-helper-<arch>`
-  only while it is at least as new as `native/hotkey-helper.swift`, and otherwise
-  builds with `xcrun swiftc` into `~/Library/Caches/dsh-hotkey-popout/` (which
-  keeps working when the package directory is read-only), falling back to `bin/`.
-  Building needs the Xcode command line tools and takes ~2 s; the result is
-  cached, so it happens once per source revision.
-
-* **`index.js` (Host)** — owns the helper process and its JSON-line protocol,
-  and serves the panel:
-
-  * `GET /hotkey-popout/state` — config, helper status, projects, agent presets,
-    permission presets;
-  * `GET /hotkey-popout/wait?since=N` — long poll; a held request completes the
-    instant the helper reports a hotkey press (a streaming response would be
-    buffered by the server's gzip middleware, which is why this is a poll);
-  * `GET /hotkey-popout/ping` — sequence head, for the fallback poll;
-  * `POST /hotkey-popout/trigger` — `toggle-window`, `show-window`,
-    `hide-window`, `reload-window`, or a bare toggle (tests and the window's own
-    buttons);
-  * `POST /hotkey-popout/settings` — writes `idleMinutes`;
-  * `/hotkey-popout/client-log` — beacons from the page, used to verify rendering
-    without a browser console.
-
-  The helper starts only once the web server is listening, because the window
-  needs the app's authenticated URL: on a cold boot the start is retried for up
-  to a minute, and if the URL still is not available the helper starts without a
-  window and upgrades itself once the URL appears. `state.helper.windowError`
-  reports why a window was not used.
-
-* **`client.js` (Client)** — one path only: inside the floating window it drives
-  the real app (`uiWorkspace.openSession` / `startSession`); in the main window
-  it registers the idle setting and the red warning shown when the helper is
-  unavailable. The old self-drawn card was removed, so a profile without a
-  working helper shows nothing.
+- **`native/hotkey-helper.swift` (native helper):** an AppKit process. It registers the global hotkey through Carbon `RegisterEventHotKey` (**no Accessibility or Input Monitoring permission**, fires while another app is frontmost) and hosts the borderless floating window with `NSPanel` + `WKWebView`, preloaded while hidden, joined to every Space, following the mouse screen, and auto-hiding on focus loss. Window mode is flagged by injecting `window.__DSHP_WINDOW__ = true` before the document loads.
+- **`index.js` (Host):** manages the helper lifecycle and its JSON-line protocol, registers seven local HTTP routes (state, memory, long-poll events, ping, trigger, settings, probe logs), obtains the panel’s authenticated URL, and retries during cold boot.
+- **`client.js` (Client):** drives real app session navigation inside the panel (`connectWorkspace` / `openSession`), the idle and pin logic, the pin button and window shortcuts, and registers the settings row plus the red helper-error hint in the main window.
 
 ### Why a native helper
 
-The DSH Host runs as plain Node (`ELECTRON_RUN_AS_NODE=1`) under the Electron
-main process, so `globalShortcut` and `BrowserWindow` are not reachable from a
-plugin. A separate AppKit process is the smallest mechanism that yields a real
-system-wide shortcut *and* a real window that can float on any Space.
-
-## Window behaviour
-
-The window shows the Harness app's own appearance, so light/dark follows the
-app's settings.
-
-Window geometry lives in `UserDefaults`: `dshp.window.frames` stores only an
-origin per display id, while `dshp.window.size` stores one size for every
-display. So a window dragged on the external monitor returns to that spot, and
-resizing it once applies wherever it next opens.
+The DSH Host runs as plain Node (`ELECTRON_RUN_AS_NODE=1`) under the Electron main process, where a plugin cannot reach `globalShortcut` or `BrowserWindow`. A separate AppKit process is the smallest way to get both a **true system-wide hotkey** and a **real window that floats across every Space**.
 
 ## Limits
 
-* macOS only. Without a working helper (another platform, no Xcode command line
-  tools, or a failed build) the plugin renders nothing; **Settings → General**
-  then shows a red line with the reason and the build command to run.
-* The window renders the Web app in a second WebKit process, so it costs one
-  extra page in memory. It is pre-warmed; the first summon still waits for the
-  page's first load (~2 s after the plugin starts).
-* The native helper is compiled on the user's machine, which requires the Xcode
-  command line tools.
-* The helper appears as its own accessory app while focused, so the menu bar
-  briefly names `dsh-hotkey-helper-arm64`.
-* After installing or changing the Client half, reload the app window once
-  (`⌘ R`) so the settings row picks up the new bundle.
-* The floating window is a second render of the Web app. Its project/session
-  memory and idle clock live in `~/.dsh/hotkey-popout.json` on the Host; the
-  WebView's `localStorage` is only a one-time migration source.
+- macOS only. When the helper is unavailable (non-macOS, missing Xcode CLT, compile failure) the plugin renders no panel and only shows a red hint with the compile command in the settings row.
+- The panel is a second WebKit page and costs extra memory; even preloaded, the first summon waits for the page’s initial load.
+- While focused, the helper appears in the menu bar as an accessory app named like `dsh-hotkey-helper-arm64`.
+- The panel follows the Harness app’s light/dark setting, not the system appearance.
+
+## Troubleshooting
+
+| Symptom | Cause / check | Fix |
+| --- | --- | --- |
+| Hotkey does nothing | Helper not running or compile failed; see the red settings row or `state.helper.error` | Install Xcode CLT, then run the printed `xcrun swiftc -O -o bin/dsh-hotkey-helper-arm64 native/hotkey-helper.swift` |
+| Hotkey reported as taken | `RegisterEventHotKey` returns non-noErr and the helper exits | Change `hotkey` to another combination |
+| Helper runs but the panel is blank or hits the login wall | Authenticated URL unavailable; see `state.helper.windowError` | Send `reload-window`; cold boot retries automatically, see the architecture doc |
+| Idle new/restore does not behave as expected | Pinning suspends the clock; `idleMinutes=0` disables the rule | Unpin or check the setting |
+| Code changes do not apply | Client and Host reload differently | `⌘R` after editing `client.js`; restart after `index.js`; Swift edits recompile automatically |
 
 ## Files
 
-```
-index.js                     Host plugin: helper lifecycle, routes, catalogs
-client.js                    Client plugin: settings row, session summon, pin, shortcuts
-cordis.patch.yml             Bundle patch inserting the plugin row
-native/hotkey-helper.swift   macOS hotkey + floating window (source of truth)
-bin/                         Generated helper binaries (gitignored; built on demand)
-locale/{en,zh}.json          Plugin title and description
+```text
+index.js                     Host plugin: helper lifecycle, HTTP routes, catalog data
+client.js                    Client plugin: settings row, summon, pin, window shortcuts
+cordis.patch.yml             Bundle patch and default configuration
+native/hotkey-helper.swift   macOS global hotkey + floating panel (source of truth)
+bin/                         Locally compiled helper binary (gitignored, not committed)
+docs/ARCHITECTURE.md         In-depth architecture, routes, and protocol reference
+locale/{en,zh}.json          Plugin name and description
 icon.svg                     Plugin icon
-assets/popout*.png           README screenshots (click for full size)
+assets/                      README images (screenshots and diagrams)
 ```
+
+## Developing
+
+Plain ESM with no build step keeps the feedback loop short:
+
+- Edit `client.js` (in-window UI/behavior) → refresh the window with `⌘R`.
+- Edit `index.js` (Host routes, helper management) → restart the app.
+- Edit `native/hotkey-helper.swift` → recompiles automatically by file mtime into `~/Library/Caches/dsh-hotkey-popout/`.
+- The route table, long-poll events, helper bidirectional protocol, persistence schema, and common extension tasks (add a hotkey action, broadcast event, or window command) are documented in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## License
 
