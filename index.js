@@ -788,6 +788,47 @@ export function apply(ctx, rawConfig) {
     res.end(JSON.stringify({ ok: true, waiting: waiters.size, helper: helperState.running }));
   };
 
+  /**
+   * In-process bridge for sibling plugins.
+   *
+   * The HTTP routes above require browser authentication, so a Host-side
+   * `fetch` from another plugin has no credential and gets 401. Exposing the
+   * one operation other plugins need as a Cordis service keeps the call
+   * inside this process, with no credential and no HTTP hop.
+   */
+  const bridge = {
+    /**
+     * Show a Session in the floating panel.
+     * @param sessionId - Session to display.
+     * @returns whether the panel was asked to show it.
+     */
+    async showSession(sessionId) {
+      const id = typeof sessionId === 'string' ? sessionId.trim() : '';
+      if (id === '') return { ok: false, reason: 'no session id' };
+      if (helper === null) return { ok: false, reason: 'the helper is not running' };
+      lastDisplay = { sessionId: id, at: Date.now() };
+      broadcast({ type: 'navigate', sessionId: id, time: Date.now() });
+      try {
+        // `sticky` keeps the panel visible even though an accessory app
+        // activated without user intent may never take key focus.
+        helper.stdin?.write(`${JSON.stringify({ cmd: 'show-window', sticky: true })}\n`);
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+      }
+      // A page that was still loading skips queued history, so confirm the
+      // navigation landed and repeat it once when it did not.
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      const applied = clientLog.some((entry) => entry.event === 'navigate' && entry.detail === id);
+      if (!applied && helper !== null) {
+        broadcast({ type: 'navigate', sessionId: id, time: Date.now() });
+        clientLog.push({ time: Date.now(), event: 'bridge-retry', detail: id });
+        if (clientLog.length > 40) clientLog.shift();
+      }
+      return { ok: true };
+    },
+  };
+  ctx.provide('hotkeyPopout', bridge);
+
   ctx.effect(() => {
     const offState = ctx.webServer.register({ kind: 'exact', path: ROUTE_STATE, handler: stateHandler });
     const offMemory = ctx.webServer.register({ kind: 'exact', path: ROUTE_MEMORY, handler: memoryHandler });

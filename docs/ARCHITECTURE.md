@@ -92,7 +92,17 @@ helper 在文档加载前注入引导脚本（`PopoutWindow.bootstrapScript`）�
 - `linkHandling: system`（默认）时再安装一个捕获阶段的 click 监听：命中外部 `http(s)` 链接就 `preventDefault` + `stopImmediatePropagation`，改走 `window.open`，由 `WKUIDelegate.createWebViewWith` 收到并 `openExternally` 交给系统浏览器。同源链接不拦截，应用内导航照常。
 - `linkHandling: in-app` 时不注入该监听，保留应用自己的「在侧边栏打开」行为。
 
-`WKWebViewConfiguration.preferences.javaScriptCanOpenWindowsAutomatically` 置为 `true`，保证脚本 `window.open` 一定进入 `WKUIDelegate`。
+`WKWebViewConfiguration.preferences.javaScriptCanOpenWindowsAutomatically` 置为 `true`，保证脚本 `window.open` 一定进入 `WKUIDelegate`。回归验证：`tools/link-router-test.swift`（`xcrun swiftc -O -o /tmp/t tools/link-router-test.swift && /tmp/t`）。
+
+## 5.6 供其他插件调用的进程内桥接
+
+`ctx.provide('hotkeyPopout', bridge)` 暴露一个方法：
+
+- `showSession(sessionId)`：把某个会话显示在悬浮窗里。内部先 `broadcast({type:'navigate'})`，再向 helper 发 `{"cmd":"show-window","sticky":true}`，700ms 后检查 client-log 是否收到该会话的 `navigate`，没有就补发一次。
+
+为什么不用 HTTP：`/hotkey-popout/*` 路由默认要求浏览器认证，Host 侧的 `fetch` 没有凭据，会得到 401（`popoutError: "hotkey-popout answered 401"`）。同进程服务调用没有这个问题。
+
+`sticky: true` 是给程序化唤起的：helper 是 accessory 进程，没有用户意图时 `NSApp.activate` 可能拿不到激活，窗口会在 `windowDidResignKey` 里被立刻隐藏。粘滞模式在 `windowDidResignKey` / `didResignActive` 时跳过自动隐藏，直到用户用热键、`⌘W`、`Esc` 或点击面板外收起它。
 
 ## 6. 状态与持久化
 

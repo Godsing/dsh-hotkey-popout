@@ -121,6 +121,10 @@ final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
     let web: WKWebView
     private let stripHeight: CGFloat = 22
     private var pinned = false
+    /// Set by a programmatic show (another plugin asking for this Session):
+    /// the panel stays visible even when it cannot take key focus, because an
+    /// accessory app activated without user intent may never become active.
+    private var sticky = false
     private(set) var lastShownAt = Date(timeIntervalSince1970: 0)
     /// Per-display frames, keyed by display id, so a dragged position and a
     /// resized size survive hide/show and application restarts.
@@ -243,6 +247,8 @@ final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 
     var isPinned: Bool { pinned }
 
+    var isSticky: Bool { sticky }
+
     @objc func togglePin() {
         setPinned(!pinned)
     }
@@ -252,7 +258,8 @@ final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
         emit(["type": "pinned", "value": value])
     }
 
-    func show() {
+    func show(sticky: Bool = false) {
+        self.sticky = sticky
         lastShownAt = Date()
         positionOnMouseScreen()
         NSApp.activate(ignoringOtherApps: true)
@@ -271,12 +278,13 @@ final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 
     func hide(_ reason: String = "command") {
         guard panel.isVisible else { return }
+        sticky = false
         panel.orderOut(nil)
         emit(["type": "window", "visible": false, "reason": reason])
     }
 
     func toggle() {
-        if panel.isVisible { hide() } else { show() }
+        if panel.isVisible { hide() } else { show(sticky: false) }
     }
 
     func reload() {
@@ -362,7 +370,7 @@ final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        guard !pinned else { return }
+        guard !pinned, !sticky else { return }
         // Right after showing, activation is still settling: re-check once
         // instead of hiding on that hand-off frame.
         if Date().timeIntervalSince(lastShownAt) < 0.6 {
@@ -581,7 +589,8 @@ final class StdinReader: Thread {
                     }
                 }
             case "show-window":
-                DispatchQueue.main.async { popout?.show() }
+                let sticky = (object["sticky"] as? Bool) ?? false
+                DispatchQueue.main.async { popout?.show(sticky: sticky) }
             case "hide-window":
                 DispatchQueue.main.async { popout?.hide() }
             case "toggle-window":
@@ -720,7 +729,7 @@ if let url = windowURL {
         object: nil,
         queue: .main
     ) { _ in
-        guard let window = popout, !window.isPinned else { return }
+        guard let window = popout, !window.isPinned, !window.isSticky else { return }
         if Date().timeIntervalSince(window.lastShownAt) < 0.6 { return }
         window.hide("resign-active")
     }
