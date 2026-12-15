@@ -82,6 +82,18 @@ Carbon 热键触发
 - 外链（异 host/port、`mailto:` 等）由 `WKUIDelegate`/`WKNavigationDelegate` 转交系统浏览器，并上报 `external-open`，subframe（应用内浏览器 iframe）不受影响。
 - 窗口几何存 `UserDefaults`：`dshp.window.frames` 按显示器 id 存原点，`dshp.window.size` 全局存尺寸，最小 360×320。
 
+## 5.5 悬浮窗内的链接路由
+
+侧边栏「内置浏览器」在 Electron 主窗口用 `<webview>`；悬浮窗是 WKWebView，没有该标签，`dsh-client-ui-sidebar-browser` 会降级为 sandbox iframe（`IframePresentation`），因此受目标站点的 `X-Frame-Options` 与 CSP `frame-ancestors` 约束，被拒时只会渲染空白。
+
+helper 在文档加载前注入引导脚本（`PopoutWindow.bootstrapScript`）：
+
+- 始终设置 `window.__DSHP_WINDOW__ = true`（窗口模式标识，页面会改写 URL 丢掉 token query，所以不用 URL 参数）。
+- `linkHandling: system`（默认）时再安装一个捕获阶段的 click 监听：命中外部 `http(s)` 链接就 `preventDefault` + `stopImmediatePropagation`，改走 `window.open`，由 `WKUIDelegate.createWebViewWith` 收到并 `openExternally` 交给系统浏览器。同源链接不拦截，应用内导航照常。
+- `linkHandling: in-app` 时不注入该监听，保留应用自己的「在侧边栏打开」行为。
+
+`WKWebViewConfiguration.preferences.javaScriptCanOpenWindowsAutomatically` 置为 `true`，保证脚本 `window.open` 一定进入 `WKUIDelegate`。
+
 ## 6. 状态与持久化
 
 文件 `$DSH_HOME/hotkey-popout.json`（默认 `~/.dsh/`），写入失败静默、不影响面板：

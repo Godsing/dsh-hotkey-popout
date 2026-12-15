@@ -69,6 +69,12 @@ Restart the app afterwards so the Host plugin loads (if you do not restart, an a
 | Drag the top strip | Move the window (position remembered per display) |
 | Drag an edge or corner | Resize (minimum 360×320; size shared across displays) |
 
+### Opening links
+
+Links in a chat message open in the **system default browser** by default (`linkHandling: system`).
+
+The Sidebar's in-app browser uses `<webview>` in the Electron main window, but inside this panel's WKWebView it can only fall back to a sandboxed `<iframe>`. Sites that forbid embedding (`X-Frame-Options`, CSP `frame-ancestors` — most portals and vendor sites do) render blank there. Set `linkHandling` to `in-app` to keep the Sidebar browser, though those sites will still be blank.
+
 ### Idle and auto-new-session
 
 - The clock starts when the window is **hidden**, not from the last message. After it stays hidden for `idleMinutes` (default 10 minutes; `0` disables it), the next summon starts a new session; otherwise the previous session is restored.
@@ -98,6 +104,7 @@ Override under `config` in this package’s `cordis.patch.yml` or the profile pa
 | `globalHotkey` | `true` | Advanced: `false` skips the helper and shows no floating panel, keeping only the settings row |
 | `nativeWindow` | `true` | Advanced: `false` or non-macOS skips the native floating panel |
 | `helperPath` | `''` | Advanced: explicit helper binary; empty compiles on demand |
+| `linkHandling` | `system` | Where links open inside the panel: `system` uses the default browser (recommended, always works); `in-app` keeps the Sidebar browser |
 
 ```yaml
 - id: hotkey-popout
@@ -106,6 +113,7 @@ Override under `config` in this package’s `cordis.patch.yml` or the profile pa
     hotkey: Option+Space        # e.g. Cmd+Shift+K, Ctrl+Alt+J, F12
     idleMinutes: 10             # 0 disables "new session after idling"
     fallbackWorkspace: dsh-default
+    linkHandling: system       # panel links: system (default browser) or in-app (Sidebar browser)
 ```
 
 > **Note:** `idleMinutes` can also be changed at runtime under **Settings → General → New session after idling**; it is written to `~/.dsh/hotkey-popout.json`, takes precedence over the patch, and applies immediately.

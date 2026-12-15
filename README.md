@@ -69,6 +69,12 @@
 | 拖动顶部条 | 移动窗口（位置按显示器分别记忆） |
 | 拖动边或角 | 缩放（最小 360×320，尺寸所有屏幕共用） |
 
+### 点击链接
+
+悬浮窗里点聊天中的链接，默认交给**系统默认浏览器**打开（`linkHandling: system`）。
+
+原因是侧边栏的「内置浏览器」在 Electron 主窗口里用 `<webview>`，而在悬浮窗的 WKWebView 里只能降级成 `<iframe>`——凡是禁止被嵌入的站点（`X-Frame-Options`、CSP `frame-ancestors`，多数门户与厂商站点都这么做）在内置浏览器里只会显示空白。想要内置浏览器，把 `linkHandling` 改成 `in-app` 即可，但这类站点仍会是空白。
+
 ### 闲置与自动新会话
 
 - 计时从窗口**隐藏**开始，而不是从最后一条消息开始。隐藏时长达到 `idleMinutes`（默认 10 分钟，`0` 关闭）后，下次唤出会新建会话；未超时则恢复原会话。
@@ -98,6 +104,7 @@
 | `globalHotkey` | `true` | 高级：`false` 时不启动 helper、不显示悬浮窗，仅保留设置行 |
 | `nativeWindow` | `true` | 高级：`false` 或非 macOS 时不建原生悬浮窗 |
 | `helperPath` | `''` | 高级：显式指定 helper 二进制；留空则按需编译 |
+| `linkHandling` | `system` | 悬浮窗里点链接的去向：`system` 用默认浏览器（推荐，始终可用）；`in-app` 用侧边栏内置浏览器 |
 
 ```yaml
 - id: hotkey-popout
@@ -106,6 +113,7 @@
     hotkey: Option+Space        # 例如 Cmd+Shift+K、Ctrl+Alt+J、F12
     idleMinutes: 10             # 0 表示关闭「闲置自动新会话」
     fallbackWorkspace: dsh-default
+    linkHandling: system       # 悬浮窗内链接：system（默认浏览器）或 in-app（侧边栏浏览器）
 ```
 
 > **注意：**`idleMinutes` 也可在 **设置 → 通用 → 闲置后新会话** 运行时修改，写入 `~/.dsh/hotkey-popout.json`，优先级高于补丁且立即生效。

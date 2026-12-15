@@ -10,3 +10,6 @@
         focusOnHotkey: true
         globalHotkey: true
         fallbackWorkspace: dsh-default
+        # system = open links in the default browser (reliable); in-app = keep
+        # the Sidebar browser (blank on sites that forbid iframe embedding).
+        linkHandling: system

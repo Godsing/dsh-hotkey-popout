@@ -131,7 +131,46 @@ final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
     /// the original address instead of `web.reload()`.
     private let originalURL: URL
 
-    init(url: URL, size: NSSize) {
+    /// Document-start script: flags window mode and, when `linkHandling` is
+    /// `system`, routes external link clicks to the system browser.
+    ///
+    /// The in-app Sidebar browser is a `<webview>` under Electron but falls
+    /// back to a sandboxed `<iframe>` inside this WKWebView, so any site that
+    /// forbids embedding (`X-Frame-Options`, CSP `frame-ancestors`) renders a
+    /// blank tab. Intercepting the click in the capture phase runs before the
+    /// app's own handler, so `window.open` reaches the WKUIDelegate and the
+    /// helper hands the URL to the default browser instead.
+    static func bootstrapScript(linkHandling: String) -> String {
+        let base = "window.__DSHP_WINDOW__ = true;"
+        guard linkHandling == "system" else { return base }
+        return base + #"""
+
+(function () {
+  if (window.__DSHP_LINK_ROUTER__) return;
+  window.__DSHP_LINK_ROUTER__ = true;
+  window.addEventListener('click', function (event) {
+    if (event.defaultPrevented) return;
+    if (event.button !== 0) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    var node = event.target;
+    while (node && node.nodeType === 1) {
+      if (node.tagName === 'A' && node.getAttribute('href')) break;
+      node = node.parentNode;
+    }
+    if (!node || node.nodeType !== 1) return;
+    var url;
+    try { url = new URL(node.href, location.href); } catch (error) { return; }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+    if (url.host === location.host) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    window.open(url.href, '_blank', 'noopener,noreferrer');
+  }, true);
+})();
+"""#
+    }
+
+    init(url: URL, size: NSSize, linkHandling: String) {
         let rect = NSRect(origin: .zero, size: size)
         panel = KeyablePanel(
             contentRect: rect,
@@ -159,10 +198,13 @@ final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
+        // The link router calls window.open on the click's user gesture; allow
+        // it so the WKUIDelegate always receives the request.
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
         // The app may rewrite its URL (stripping the token query), so window
         // mode is signalled by a document-start global instead of a param.
         configuration.userContentController.addUserScript(WKUserScript(
-            source: "window.__DSHP_WINDOW__ = true;",
+            source: PopoutWindow.bootstrapScript(linkHandling: linkHandling),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true))
         web = WKWebView(frame: rect, configuration: configuration)
@@ -481,6 +523,8 @@ func installEventHandler() {
 
 var windowURL: URL?
 var windowSize = NSSize(width: 780, height: 680)
+/// "system" (default) or "in-app": where chat links open inside the panel.
+var linkHandling = "system"
 
 func parseArgs() {
     var args = Array(CommandLine.arguments.dropFirst())
@@ -495,6 +539,8 @@ func parseArgs() {
             }
         case "--window-url":
             if let value = next(), let url = URL(string: value) { windowURL = url }
+        case "--link-handling":
+            if let value = next() { linkHandling = value }
         case "--window-size":
             if let value = next() {
                 let parts = value.lowercased().split(separator: "x").map(String.init)
@@ -663,7 +709,7 @@ emit(["type": "ready", "key": currentKey, "modifiers": currentModifiers])
 
 if let url = windowURL {
     // Pre-warm the page while hidden so the first summon is instant.
-    let window = PopoutWindow(url: url, size: windowSize)
+    let window = PopoutWindow(url: url, size: windowSize, linkHandling: linkHandling)
     popout = window
     emit(["type": "window-preload"])
 

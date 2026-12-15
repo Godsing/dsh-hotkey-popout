@@ -50,6 +50,12 @@ const DEFAULTS = {
   windowSize: '920x720',
   /** Workspace id, title, or path used when the popout has no remembered project. */
   fallbackWorkspace: 'dsh-default',
+  /**
+   * Where links inside the floating panel open. `system` (default) sends them
+   * to the default browser; `in-app` keeps the Sidebar browser, which is an
+   * iframe here and stays blank on sites that forbid embedding.
+   */
+  linkHandling: 'system',
 };
 
 /** Runtime-adjustable settings that outlive a page in ~/.dsh/hotkey-popout.json. */
@@ -355,6 +361,7 @@ export function apply(ctx, rawConfig) {
       const args = ['--key', hotkey.key, '--modifiers', hotkey.modifiers.join('+')];
       if (windowUrl !== '') {
         args.push('--window-url', windowUrl, '--window-size', String(config.windowSize ?? '920x720'));
+        args.push('--link-handling', config.linkHandling === 'in-app' ? 'in-app' : 'system');
       }
       helper = spawn(binary, args, { stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (error) {
@@ -563,6 +570,7 @@ export function apply(ctx, rawConfig) {
         idleMinutes,
         focusOnHotkey: config.focusOnHotkey !== false,
         fallbackWorkspace: fallbackKey,
+        linkHandling: config.linkHandling === 'in-app' ? 'in-app' : 'system',
       },
       helper: { ...helperState },
       mode: helperState.windowReady ? 'window' : 'overlay',
