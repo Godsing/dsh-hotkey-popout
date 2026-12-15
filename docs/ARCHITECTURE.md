@@ -80,7 +80,10 @@ Carbon 热键触发
 - Swift 源码是唯一事实来源；编辑 Swift 后因 mtime 变化会自动重编译。
 - **权限模型**：Carbon `RegisterEventHotKey` 无需辅助功能/输入监控权限；注册失败进程 `exit(2)`。helper 自带 Edit 菜单（⌘C/V/X/A/Z），保证裸 AppKit 进程里的 WKWebView 能收到粘贴等菜单命令。
 - 外链（异 host/port、`mailto:` 等）由 `WKUIDelegate`/`WKNavigationDelegate` 转交系统浏览器，并上报 `external-open`，subframe（应用内浏览器 iframe）不受影响。
-- 窗口几何存 `UserDefaults`：`dshp.window.frames` 按显示器 id 存原点，`dshp.window.size` 全局存尺寸，最小 360×320。
+- 窗口几何存在固定 suite `com.local.dsh-hotkey-popout`：`dshp.window.frames` 按显示器 id 存原点，`dshp.window.size` 全局存尺寸，最小 360×320。
+  - 不能用 `UserDefaults.standard`：它是按进程名分域的，而编译产物名为 `dsh-hotkey-helper-<arch>-<源码 hash>`，每改一次 Swift 源码域就变，用户调好的尺寸与位置会被静默丢弃（回落到 `windowSize` 默认值）。
+  - 首次运行会把旧域（`dsh-hotkey-helper-arm64`）的几何迁移进 suite；数值读取走 `NSNumber`，手工用 `defaults write` 写入的整数也能识别。
+- 按钮交互：`ItemView` 在 mouseDown 只做按下高亮，mouseUp 且仍在按钮内才触发动作，并保持 120ms 高亮后才收起面板，避免「鼠标还没松开面板就弹出」。
 
 ## 5.5 悬浮窗内的链接路由
 

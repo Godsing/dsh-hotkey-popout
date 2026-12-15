@@ -121,10 +121,13 @@ final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
     let web: WKWebView
     private let stripHeight: CGFloat = 22
     private var pinned = false
-    /// Set by a programmatic show (another plugin asking for this Session):
-    /// the panel stays visible even when it cannot take key focus, because an
-    /// accessory app activated without user intent may never become active.
-    private var sticky = false
+    /// Deadline set by a programmatic show (another plugin asking for this
+    /// Session). An accessory app activated without user intent may never take
+    /// key focus, so the panel must survive that hand-off instead of hiding at
+    /// once — but it still hides when the user moves on.
+    private var stickyUntil = Date(timeIntervalSince1970: 0)
+    /// How long a programmatic show is shielded from the focus-loss auto-hide.
+    private static let stickyWindow: TimeInterval = 2.5
     private(set) var lastShownAt = Date(timeIntervalSince1970: 0)
     /// Per-display frames, keyed by display id, so a dragged position and a
     /// resized size survive hide/show and application restarts.
@@ -247,7 +250,8 @@ final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 
     var isPinned: Bool { pinned }
 
-    var isSticky: Bool { sticky }
+    /// True while a programmatic show is still shielded from auto-hide.
+    var isSticky: Bool { Date() < stickyUntil }
 
     @objc func togglePin() {
         setPinned(!pinned)
@@ -259,7 +263,7 @@ final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
     }
 
     func show(sticky: Bool = false) {
-        self.sticky = sticky
+        stickyUntil = sticky ? Date().addingTimeInterval(Self.stickyWindow) : Date(timeIntervalSince1970: 0)
         lastShownAt = Date()
         positionOnMouseScreen()
         NSApp.activate(ignoringOtherApps: true)
@@ -278,7 +282,7 @@ final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 
     func hide(_ reason: String = "command") {
         guard panel.isVisible else { return }
-        sticky = false
+        stickyUntil = Date(timeIntervalSince1970: 0)
         panel.orderOut(nil)
         emit(["type": "window", "visible": false, "reason": reason])
     }
@@ -304,30 +308,68 @@ final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
         return number.map { "display-\($0.intValue)" } ?? "display-\(Int(screen.frame.width))x\(Int(screen.frame.height))"
     }
 
+    /// Geometry lives in a fixed suite.
+    ///
+    /// `UserDefaults.standard` is keyed by the process name, and the compiled
+    /// helper is named `dsh-hotkey-helper-<arch>-<source hash>`, so every source
+    /// change produced a new domain and silently dropped the user's window size
+    /// and positions. A suite keeps them across rebuilds.
+    private static let suiteName = "com.local.dsh-hotkey-popout"
+    private static let legacyDomain = "dsh-hotkey-helper-arm64"
+    private static let store: UserDefaults = {
+        let suite = UserDefaults(suiteName: suiteName) ?? .standard
+        migrateGeometryIfNeeded(into: suite)
+        return suite
+    }()
+
+    /// Copy geometry from the old per-binary domains once, so a rebuild does not
+    /// lose what the user had already arranged.
+    private static func migrateGeometryIfNeeded(into suite: UserDefaults) {
+        guard suite.object(forKey: sizeKey) == nil,
+              suite.object(forKey: framesKey) == nil else { return }
+        var sources: [[String: Any]] = []
+        if let legacy = UserDefaults.standard.persistentDomain(forName: legacyDomain) {
+            sources.append(legacy)
+        }
+        for source in sources {
+            if let size = source[sizeKey] as? [Double] {
+                suite.set(size, forKey: sizeKey)
+            }
+            if let frames = source[framesKey] as? [String: [Double]] {
+                suite.set(frames, forKey: framesKey)
+            }
+        }
+    }
+
     /// Only origins are per display; the size is shared by every display.
     private static func storedOrigins() -> [String: [Double]] {
-        let raw = UserDefaults.standard.dictionary(forKey: framesKey) as? [String: [Double]] ?? [:]
+        let raw = store.dictionary(forKey: framesKey) ?? [:]
         var origins: [String: [Double]] = [:]
-        for (key, value) in raw where value.count >= 2 {
-            origins[key] = [value[0], value[1]]
+        for (key, value) in raw {
+            // Values may come back as integers when written by hand (`defaults
+            // write`), so read them through NSNumber instead of assuming Double.
+            let numbers = (value as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
+            if numbers.count >= 2 { origins[key] = [numbers[0], numbers[1]] }
         }
         return origins
     }
 
     private static func storedSize() -> NSSize? {
-        guard let raw = UserDefaults.standard.array(forKey: sizeKey) as? [Double], raw.count == 2 else { return nil }
-        let size = NSSize(width: raw[0], height: raw[1])
+        guard let raw = store.array(forKey: sizeKey) else { return nil }
+        let numbers = raw.compactMap { ($0 as? NSNumber)?.doubleValue }
+        guard numbers.count == 2 else { return nil }
+        let size = NSSize(width: numbers[0], height: numbers[1])
         guard size.width >= minimumSize.width, size.height >= minimumSize.height else { return nil }
         return size
     }
 
     private func saveGeometry() {
         let frame = panel.frame
-        UserDefaults.standard.set([Double(frame.width), Double(frame.height)], forKey: Self.sizeKey)
+        Self.store.set([Double(frame.width), Double(frame.height)], forKey: Self.sizeKey)
         guard let screen = panel.screen ?? NSScreen.main else { return }
         var origins = Self.storedOrigins()
         origins[Self.displayKey(screen)] = [Double(frame.origin.x), Double(frame.origin.y)]
-        UserDefaults.standard.set(origins, forKey: Self.framesKey)
+        Self.store.set(origins, forKey: Self.framesKey)
     }
 
     private func screenAtMouse() -> NSScreen? {
@@ -370,7 +412,7 @@ final class PopoutWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        guard !pinned, !sticky else { return }
+        guard !pinned, !isSticky else { return }
         // Right after showing, activation is still settling: re-check once
         // instead of hiding on that hand-off frame.
         if Date().timeIntervalSince(lastShownAt) < 0.6 {
@@ -732,6 +774,22 @@ if let url = windowURL {
         guard let window = popout, !window.isPinned, !window.isSticky else { return }
         if Date().timeIntervalSince(window.lastShownAt) < 0.6 { return }
         window.hide("resign-active")
+    }
+
+    // A panel shown by another plugin may never become active, so the resign
+    // notifications above never fire. Watching the workspace still notices the
+    // user moving to another app, which is when the panel should go away.
+    NSWorkspace.shared.notificationCenter.addObserver(
+        forName: NSWorkspace.didActivateApplicationNotification,
+        object: nil,
+        queue: .main
+    ) { note in
+        guard let window = popout, !window.isPinned, window.isVisible else { return }
+        let activated = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        if activated?.processIdentifier == ProcessInfo.processInfo.processIdentifier { return }
+        // Ignore the activation hand-off right after showing.
+        if Date().timeIntervalSince(window.lastShownAt) < 0.8 { return }
+        window.hide("app-activate")
     }
 }
 
