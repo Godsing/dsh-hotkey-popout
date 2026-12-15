@@ -100,7 +100,7 @@ Override under `config` in this package’s `cordis.patch.yml` or the profile pa
 | `idleMinutes` | `10` | Minutes hidden before the next summon starts a new session; `0` disables, range 0–1440 |
 | `focusOnHotkey` | `true` | Bring the Harness app to the front when the hotkey fires |
 | `fallbackWorkspace` | `dsh-default` | Fallback project when nothing is remembered (id / title / path) |
-| `windowSize` | `920x720` | Initial window size in points, `widthxheight` |
+| `windowSize` | `464x656` | Initial window size in points, `widthxheight` |
 | `globalHotkey` | `true` | Advanced: `false` skips the helper and shows no floating panel, keeping only the settings row |
 | `nativeWindow` | `true` | Advanced: `false` or non-macOS skips the native floating panel |
 | `helperPath` | `''` | Advanced: explicit helper binary; empty compiles on demand |

@@ -47,7 +47,7 @@ const DEFAULTS = {
   /** Host the panel in a real floating window (macOS) instead of the app overlay. */
   nativeWindow: true,
   /** Floating window size in points. */
-  windowSize: '920x720',
+  windowSize: '464x656',
   /** Workspace id, title, or path used when the popout has no remembered project. */
   fallbackWorkspace: 'dsh-default',
   /**
@@ -360,7 +360,7 @@ export function apply(ctx, rawConfig) {
     try {
       const args = ['--key', hotkey.key, '--modifiers', hotkey.modifiers.join('+')];
       if (windowUrl !== '') {
-        args.push('--window-url', windowUrl, '--window-size', String(config.windowSize ?? '920x720'));
+        args.push('--window-url', windowUrl, '--window-size', String(config.windowSize ?? '464x656'));
         args.push('--link-handling', config.linkHandling === 'in-app' ? 'in-app' : 'system');
       }
       helper = spawn(binary, args, { stdio: ['pipe', 'pipe', 'pipe'] });

@@ -9,7 +9,7 @@
 //      when it loses focus.
 //
 // Protocol (line-delimited JSON on stdout/stdin):
-//   argv:    --key space --modifiers option [--window-url <url>] [--window-size 780x660]
+//   argv:    --key space --modifiers option [--window-url <url>] [--window-size 464x656]
 //   stdout:  {"type":"ready","key":"space","modifiers":["option"]}
 //            {"type":"hotkey"}                       (no window configured)
 //            {"type":"window-ready"}                 (page finished loading)
@@ -572,7 +572,7 @@ func installEventHandler() {
 // ---------------------------------------------------------------- args -----
 
 var windowURL: URL?
-var windowSize = NSSize(width: 780, height: 680)
+var windowSize = NSSize(width: 464, height: 656)
 /// "system" (default) or "in-app": where chat links open inside the panel.
 var linkHandling = "system"
 

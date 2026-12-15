@@ -100,7 +100,7 @@
 | `idleMinutes` | `10` | 闲置多少分钟后下次唤出新会话；`0` 关闭，范围 0–1440 |
 | `focusOnHotkey` | `true` | 触发时把 Harness App 置前 |
 | `fallbackWorkspace` | `dsh-default` | 无记忆项目时的回退项目（id / title / path） |
-| `windowSize` | `920x720` | 初始窗口尺寸（pt），格式 `宽x高` |
+| `windowSize` | `464x656` | 初始窗口尺寸（pt），格式 `宽x高` |
 | `globalHotkey` | `true` | 高级：`false` 时不启动 helper、不显示悬浮窗，仅保留设置行 |
 | `nativeWindow` | `true` | 高级：`false` 或非 macOS 时不建原生悬浮窗 |
 | `helperPath` | `''` | 高级：显式指定 helper 二进制；留空则按需编译 |
