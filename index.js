@@ -1,5 +1,5 @@
 /**
- * Host half of @local/dsh-hotkey-popout.
+ * Host half of dsh-hotkey-popout.
  *
  * Owns the macOS global hotkey (through the small Carbon helper in
  * ./native), the popout's HTTP surface, and the catalog data the floating
@@ -222,6 +222,12 @@ export function resolveHelper(config, logger) {
     if (result.status === 0 && existsSync(target)) return target;
     const detail = String(result.stderr ?? '').trim().slice(0, 500);
     logger?.warn?.(`[hotkey-popout] helper build failed in ${target}:`, detail || `exit ${String(result.status)}`);
+  }
+  // Published packages may carry normalized mtimes, and machines without
+  // Xcode cannot rebuild. Keep the bundled binary as the last resort.
+  if (existsSync(bundled)) {
+    logger?.warn?.('[hotkey-popout] using the bundled helper after rebuild failure');
+    return bundled;
   }
   return undefined;
 }

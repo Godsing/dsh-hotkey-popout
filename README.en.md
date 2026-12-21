@@ -1,4 +1,4 @@
-# Hotkey Popout (`@local/dsh-hotkey-popout`)
+# Hotkey Popout (`dsh-hotkey-popout`)
 
 English | **[简体中文](README.md)**
 
@@ -10,8 +10,8 @@ Here is the real panel (it renders the full Harness app):
 
 ![The floating panel rendering the full Harness app](assets/popout-wide.png)
 
-![Platform](https://img.shields.io/badge/platform-macOS-555)
-![Type](https://img.shields.io/badge/DSH-local%20link%20plugin-blue)
+![Platform](https://img.shields.io/badge/platform-macOS%2013%2B-555)
+![Type](https://img.shields.io/badge/DSH-bundle-blue)
 ![Build](https://img.shields.io/badge/build-no%20build%20step%2C%20compiled%20on%20demand-success)
 ![Permissions](https://img.shields.io/badge/permissions-no%20Accessibility%20needed-informational)
 
@@ -34,24 +34,33 @@ Here is the real panel (it renders the full Harness app):
 - The panel renders the full Harness web app: Markdown, tool cards, approvals, attachments, slash commands, and the model/permission pickers are all native.
 - It hides automatically on focus loss, or can be **pinned** to sit side by side with the main window.
 - Re-summoning after an idle period starts a fresh session while the old one stays in the sidebar; **the idle clock is suspended while pinned**.
-- The companion plugin [`dsh-selection-toolbar`](../dsh-selection-toolbar) can send text-selection results straight into this panel.
+- The companion plugin [`dsh-selection-toolbar-macos`](https://github.com/Godsing/dsh-selection-toolbar) can send text-selection results straight into this panel.
 - Window position is remembered per display and size is shared across displays.
 
 ## Install
 
 **Requirements:**
 
-- macOS only, with **DeepSeek Harness 0.2.2 or newer** (verified on 0.3.0; the authentication API used before 0.2.2 is incompatible with this plugin).
-- The Xcode command line tools (Apple’s official toolchain, about 1–2 GB; **the full Xcode app is not required**). Verify with `xcrun --find swiftc`; if missing, run `xcode-select --install`, follow the system prompt, and reopen your terminal afterwards.
+- macOS 13 or newer. The npm package includes prebuilt helpers for both Apple Silicon (arm64) and Intel (x64), ad-hoc signed, so **Xcode is normally not required**.
+- **DeepSeek Harness 0.2.2+**; on the 0.3 line, **0.3.0-rc.2+** is required. Verified on 0.3.0-rc.2. The authentication API before 0.2.2 is incompatible.
+- Xcode command line tools are needed only to rebuild after changing the Swift source or when the prebuilt binary is unusable (**the full Xcode app is not required**). Verify with `xcrun --find swiftc`; if missing, run `xcode-select --install`.
 
-The plugin is plain ESM with no install/build step; the native helper is compiled on demand on first run.
+The plugin is plain ESM with no install scripts. It uses the bundled prebuilt helper first; after a source change it tries to rebuild into `~/Library/Caches/dsh-hotkey-popout/`, falling back to the bundled binary when no toolchain is available or compilation fails.
 
-Pick either install path:
+Pick any of these install paths:
 
-1. **UI:** open DeepSeek Harness → Plugins → Add plugin → local directory → select this repository folder.
-2. **Ask an agent:** in a conversation, ask the agent to install the local bundle through `plugin_manager`, passing the **absolute path** to this repository, for example `/Users/<you>/code/dsh-hotkey-popout`.
+1. **UI (recommended):** DeepSeek Harness → **Plugins** → **Add plugin**, enter `dsh-hotkey-popout`, then choose to enable it immediately.
+2. **CLI:**
 
-Restart the app afterwards so the Host plugin loads (if you do not restart, an already-open window needs a `⌘R` refresh to load the Client settings row). On first start `index.js` compiles `native/hotkey-helper.swift` with `xcrun swiftc` (about 2 seconds) into `~/Library/Caches/dsh-hotkey-popout/`, and recompiles automatically whenever the source changes.
+   ```sh
+   dsh plugin add dsh-hotkey-popout
+   # For a named profile:
+   dsh plugin --profile <profile> add dsh-hotkey-popout
+   ```
+
+3. **Local development:** clone this repository, then select its folder under **Plugins → Add plugin**, or ask an agent to install that absolute directory through `plugin_manager`.
+
+If the settings row does not appear in an already-open window, press `⌘R`; restart the app if the Host half did not load.
 
 **Verify:** a “New session after idling” row appears under **Settings → General**, meaning the Client loaded; pressing `⌥Space` from another app shows the panel. If the helper fails, that row shows a red error and the manual compile command.
 
@@ -108,7 +117,7 @@ Override under `config` in this package’s `cordis.patch.yml` or the profile pa
 
 ```yaml
 - id: hotkey-popout
-  name: '@local/dsh-hotkey-popout'
+  name: 'dsh-hotkey-popout'
   config:
     hotkey: Option+Space        # e.g. Cmd+Shift+K, Ctrl+Alt+J, F12
     idleMinutes: 10             # 0 disables "new session after idling"
@@ -154,7 +163,7 @@ index.js                     Host plugin: helper lifecycle, HTTP routes, catalog
 client.js                    Client plugin: settings row, summon, pin, window shortcuts
 cordis.patch.yml             Bundle patch and default configuration
 native/hotkey-helper.swift   macOS global hotkey + floating panel (source of truth)
-bin/                         Locally compiled helper binary (gitignored, not committed)
+bin/                         Prebuilt arm64/x64 helpers (included in the npm package; gitignored locally, buildable from source)
 docs/ARCHITECTURE.md         In-depth architecture, routes, and protocol reference
 locale/{en,zh}.json          Plugin name and description
 icon.svg                     Plugin icon

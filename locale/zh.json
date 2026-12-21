@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "快捷键悬浮对话",
-    "description": "用系统全局快捷键（默认 Option+Space）随时唤出悬浮对话面板，内含项目、模式、权限与模型选择。"
+    "description": "用全局快捷键（默认 Option+Space）从任意 Mac 应用上方唤出完整的 DeepSeek Harness 对话窗，可再次隐藏或固定并排使用。仅支持 macOS 13 及以上。"
   }
 }

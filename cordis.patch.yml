@@ -3,7 +3,7 @@
 # Client half registers the overlay seat.
 - insert:
     - id: hotkey-popout
-      name: '@local/dsh-hotkey-popout'
+      name: 'dsh-hotkey-popout'
       config:
         hotkey: Option+Space
         idleMinutes: 10

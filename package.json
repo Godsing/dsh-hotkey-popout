@@ -1,14 +1,44 @@
 {
-  "name": "@local/dsh-hotkey-popout",
+  "name": "dsh-hotkey-popout",
   "version": "1.0.0",
-  "private": true,
   "type": "module",
-  "description": "Summon a floating DeepSeek Harness chat panel from anywhere with a global hotkey (Option+Space by default).",
+  "description": "Summon a floating DeepSeek Harness chat panel from any Mac app with a global hotkey (Option+Space by default).",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "macos",
+    "global-hotkey",
+    "floating-window",
+    "chat",
+    "productivity"
+  ],
+  "author": "Godsing",
+  "license": "MIT",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64",
+    "x64"
+  ],
+  "homepage": "https://github.com/Godsing/dsh-hotkey-popout#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Godsing/dsh-hotkey-popout.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Godsing/dsh-hotkey-popout/issues"
+  },
+  "engines": {
+    "dsh": ">=0.2.2 <0.3.0 || >=0.3.0-rc.2 <0.4.0"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
   },
   "files": [
     "index.js",
@@ -17,7 +47,13 @@
     "locale/*.json",
     "icon.svg",
     "native/*.swift",
-    "bin/*"
+    "bin/*",
+    "README.md",
+    "README.en.md",
+    "screenshots.json",
+    "assets",
+    "docs",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {

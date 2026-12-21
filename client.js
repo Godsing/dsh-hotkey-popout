@@ -1,5 +1,5 @@
 /**
- * Client half of @local/dsh-hotkey-popout.
+ * Client half of dsh-hotkey-popout.
  *
  * The plugin has one UI: the floating window. The helper's WKWebView renders
  * the real Harness app in *window mode* (`window.__DSHP_WINDOW__`), so this
@@ -14,7 +14,7 @@
  * what gives Markdown, tool cards, approvals, and the real composer.
  */
 window.__ModuleLoader__.load({
-  id: '@local/dsh-hotkey-popout',
+  id: 'dsh-hotkey-popout',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
